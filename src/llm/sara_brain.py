@@ -21,6 +21,7 @@ from datetime import datetime
 from src.memory.conversation_memory import ConversationMemory
 from src.memory.working_memory import WorkingMemory
 from src.rag.rag_pipeline import SaraRAG
+from src.tools import AgenticPlanner, ToolRegistry, register_builtin_tools
 from src.tts.streaming_tts import iter_prosodic_clauses
 
 load_dotenv()
@@ -32,6 +33,10 @@ class SaraBrain:
         self.model = model
         self.memory = ConversationMemory()
         self.working_memory = WorkingMemory()
+
+        # Phase 5: Agentic tool registry + ReAct planner
+        self.toolkit = register_builtin_tools(ToolRegistry())
+        self.planner = AgenticPlanner(self.toolkit, groq_client=self.client, model=model)
 
         # RAG memory system — Phase 2: MMR + Bi-Temporal KG + HippoRAG 2 PPR
         self.rag = SaraRAG(
@@ -372,17 +377,25 @@ Be real. Be present. Be human in the ways that matter. Care genuinely, respond n
         emotion_profile: Optional[Dict] = None,
     ) -> Generator[str, None, None]:
         """
-        Stream Sara's response as sentence-sized text chunks.
-
-        Yields one chunk per sentence boundary so TTS can start
-        playing the first sentence while Groq is still generating
-        the rest. After the stream completes the full response is
-        saved to memory exactly like generate_response().
-
-        Usage:
-            for chunk in brain.generate_response_streaming(user_input):
-                tts.speak(chunk)   # starts on chunk 1, not after all chunks
+        Stream Sara's response as prosodic clauses (or sentences).
+        Routes actionable tool requests through the ReAct AgenticPlanner first.
         """
+        # Phase 5: ReAct tool fast-path with voice-first acknowledgment
+        tool_stream = self.planner.stream_react(user_input)
+        if tool_stream is not None:
+            tool_chunks = []
+            for chunk in tool_stream:
+                tool_chunks.append(chunk)
+                yield chunk
+            full_tool_resp = " ".join(tool_chunks).strip()
+            self.memory.add_conversation_turn(
+                user_text=user_input,
+                assistant_text=full_tool_resp,
+                emotional_state=emotional_state,
+                context=visual_context,
+            )
+            return
+
         # Analyze state and build context (same as non-streaming path)
         user_state = self._analyze_user_state(user_input, emotional_state)
         memories = self.memory.retrieve_relevant_memories(user_input, limit=5)

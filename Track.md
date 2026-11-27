@@ -146,8 +146,14 @@ User finishes speaking
 
 > **Benchmark Scope & Note**: Measured via `benchmarks/test_phase4_duplex.py` on `/opt/homebrew/bin/python3.12` using 6 complete turns + 6 mid-thought pauses (550ms simulated thinking pause) and synthetic 16 kHz audio tails. Real `TurnTakingPredictor` and `FullDuplexEngine` were executed.
 
-### Phase 5: Agentic Capabilities
-*(Pending)*
+### Phase 5: Agentic Capabilities (✅ Completed)
+| Metric | Before (v1.0) | After (Phase 5) | Improvement | Technique |
+|--------|---------------|-----------------|-------------|-----------|
+| Callable Real-World Tools | `0` | **`7` tools** (reminders, notes, time, weather, web search) | **+7 agentic tools** | `ToolRegistry` + `register_builtin_tools()` |
+| Intent Routing Accuracy (10-case suite) | N/A | **`10/10` (`100.0%`) in `60.8µs`** | **Sub-0.1ms routing** | `AgenticPlanner.detect_tool_intent_fast()` |
+| Voice-First Ack TTFA (300ms sim slow tool) | `303.4ms` (blocking dead air) | **`0.029ms`** (immediate ack chunk) | **-99.99%** | ReAct `stream_react()` instant acknowledgment |
+
+> **Benchmark Scope & Note**: Measured via `benchmarks/test_phase5_agentic.py` on `/opt/homebrew/bin/python3.12` using local JSON persistence in temp dir and 300ms simulated `get_weather`/`web_search` handlers. Real `ToolRegistry`, `register_builtin_tools`, and `AgenticPlanner` were executed.
 
 ---
 
