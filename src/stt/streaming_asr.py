@@ -79,7 +79,23 @@ class StreamingASR:
 
         self.backend_name = "none"
         self._model = None
+        self._groq_asr = None
+        self._init_groq_asr()
         self._init_backend(backend, model_size, device)
+
+    def _init_groq_asr(self) -> None:
+        try:
+            import os
+            from dotenv import load_dotenv
+            load_dotenv()
+            api_key = os.getenv("GROQ_API_KEY")
+            if api_key:
+                from groq import Groq
+
+                self._groq_asr = Groq(api_key=api_key)
+                print("🎤 StreamingASR enabled Groq whisper-large-v3-turbo for final accuracy")
+        except Exception:
+            self._groq_asr = None
 
     def _init_backend(self, preferred: str, model_size: str, device: str) -> None:
         order = (
@@ -134,10 +150,44 @@ class StreamingASR:
             return False
 
     def transcribe_array(self, audio_array: np.ndarray, is_final: bool = True) -> TranscriptEvent:
-        """Transcribe a float32 mono 16 kHz numpy array using the active backend."""
+        """Transcribe a float32 mono 16 kHz numpy array (Moonshine partials + Groq Whisper-Large-V3-Turbo final)."""
         t0 = time.perf_counter()
         text = ""
-        if self._model is not None and len(audio_array) > 0:
+        used_backend = self.backend_name
+        groq_ok = False
+        if is_final and self._groq_asr is not None and len(audio_array) > 0:
+            try:
+                import io
+                import soundfile as sf
+
+                buf = io.BytesIO()
+                sf.write(buf, audio_array, self.sample_rate, format="WAV", subtype="PCM_16")
+                resp = self._groq_asr.audio.transcriptions.create(
+                    file=("audio.wav", buf.getvalue()),
+                    model="whisper-large-v3-turbo",
+                    language="en",
+                    temperature=0.0,
+                    response_format="verbose_json",
+                )
+                segs = getattr(resp, "segments", None)
+                if segs:
+                    valid = []
+                    for s in segs:
+                        nsp = s.get("no_speech_prob", 0.0) if isinstance(s, dict) else getattr(s, "no_speech_prob", 0.0)
+                        alp = s.get("avg_logprob", 0.0) if isinstance(s, dict) else getattr(s, "avg_logprob", 0.0)
+                        txt = s.get("text", "") if isinstance(s, dict) else getattr(s, "text", "")
+                        if nsp > 0.60 or alp < -1.0:
+                            continue
+                        valid.append(txt)
+                    text = " ".join(valid).strip()
+                else:
+                    text = (getattr(resp, "text", "") or "").strip()
+                used_backend = "groq_whisper_v3_turbo"
+                groq_ok = True
+            except Exception:
+                text = ""
+
+        if not groq_ok and self._model is not None and len(audio_array) > 0:
             if self.backend_name == "moonshine":
                 tokens = self._model.generate(audio_array[np.newaxis, :])
                 tok = getattr(self, "_moonshine_tok", None)
@@ -190,7 +240,7 @@ class StreamingASR:
             is_final=is_final,
             confidence=0.95 if text else 0.0,
             latency_ms=latency_ms,
-            backend=self.backend_name,
+            backend=used_backend,
         )
 
     def audio_callback(self, indata, frames, time_info, status):
@@ -213,10 +263,12 @@ class StreamingASR:
             and self.barge_in_detector
         ):
             cap_thresh = min(0.015, self.barge_in_detector.energy_threshold)
-            if prob > 0.45 and chunk_rms >= cap_thresh:
+            if prob > 0.35 or chunk_rms >= cap_thresh:
                 self._barge_in_audio_buffer.extend(audio_chunk.tobytes())
-            elif prob <= 0.3:
-                self._barge_in_audio_buffer = bytearray()
+                # Keep up to ~1.5s rolling barge-in pre-roll without wiping across brief consonant pauses
+                max_barge_bytes = int(self.sample_rate * 1.5) * 4
+                if len(self._barge_in_audio_buffer) > max_barge_bytes:
+                    self._barge_in_audio_buffer = self._barge_in_audio_buffer[-max_barge_bytes:]
 
             if self.barge_in_detector.check(audio_chunk, prob):
                 self.audio_buffer = self._barge_in_audio_buffer + self.audio_buffer
