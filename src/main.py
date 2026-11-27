@@ -119,7 +119,9 @@ class SaraAI:
 
     def handle_user_speech(self, transcription: str, audio_duration: float = 0):
         """Called when the user finishes speaking — streaming + thinking sounds."""
-        # Don't process if Sara is currently speaking
+        # Ignore empty/whitespace transcripts or speech while Sara is speaking
+        if not transcription or not transcription.strip():
+            return
         if self.state.is_speaking:
             return
 
@@ -153,6 +155,7 @@ class SaraAI:
 
         # Transition to PROCESSING
         self.state.transition(ConversationState.PROCESSING)
+        self.duplex.transition(DuplexState.PROCESSING)
 
         try:
             t_start = time.perf_counter()
@@ -170,6 +173,7 @@ class SaraAI:
 
             # Transition to SPEAKING
             self.state.transition(ConversationState.SPEAKING)
+            self.duplex.transition(DuplexState.SARA_SOLO)
             self.barge_in.on_tts_start()
 
             t_llm_start = time.perf_counter()
@@ -188,6 +192,7 @@ class SaraAI:
                 emotional_state=emotional_state,
                 visual_context=visual_ctx_str,
                 emotion_profile=emotion_profile,
+                incongruence=emotion_result.incongruence,
             )
             result = self.tts.speak_stream(chunks)
 
@@ -218,6 +223,7 @@ class SaraAI:
             print(f"❌ Streaming error: {e}")
         finally:
             self.state.transition(ConversationState.IDLE)
+            self.duplex.transition(DuplexState.MUTUAL_SILENCE)
             self.state.touch()
 
     # ─── Barge-in handling ───────────────────────────────────────────
@@ -226,6 +232,7 @@ class SaraAI:
         """Called by SpeechRecognizer when a genuine barge-in is detected."""
         print("\n⚡ [Barge-in detected — stopping Sara]")
         self.state.transition(ConversationState.INTERRUPTED)
+        self.duplex.transition(DuplexState.OVERLAP_USER_LEAD)
         self.barge_in.on_tts_stop()
 
     # ─── Simple speak (for greeting / proactive) ─────────────────────
@@ -324,8 +331,10 @@ class SaraAI:
         self.is_active = False
         self.stt.stop_listening()
 
-        # Save conversation to markdown
+        # Save conversation to markdown & persist learned models
         self.brain.memory.save_session_to_markdown()
+        self.brain.user_model.save()
+        self.brain.optimizer.save()
 
         # Flush RAG session — waits for async queue and creates session summary
         self.brain.rag.flush_session()

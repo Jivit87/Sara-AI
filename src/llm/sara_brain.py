@@ -392,6 +392,7 @@ Be real. Be present. Be human in the ways that matter. Care genuinely, respond n
         visual_context: Optional[str] = None,
         clause_streaming: bool = True,
         emotion_profile: Optional[Dict] = None,
+        incongruence: bool = False,
     ) -> Generator[str, None, None]:
         """
         Stream Sara's response as prosodic clauses (or sentences).
@@ -409,6 +410,7 @@ Be real. Be present. Be human in the ways that matter. Care genuinely, respond n
         safety = self.safety_guard.check(user_input)
         if safety.is_crisis and safety.override_response:
             yield safety.override_response
+            self._append_chat_history(user_input, safety.override_response)
             self.memory.add_conversation_turn(
                 user_text=user_input,
                 assistant_text=safety.override_response,
@@ -422,6 +424,7 @@ Be real. Be present. Be human in the ways that matter. Care genuinely, respond n
             user_input,
             emotional_state=emotional_state or "neutral",
             user_model=self.user_model,
+            incongruence=incongruence,
         )
 
         # Phase 5: ReAct tool fast-path with voice-first acknowledgment
@@ -432,6 +435,7 @@ Be real. Be present. Be human in the ways that matter. Care genuinely, respond n
                 tool_chunks.append(chunk)
                 yield chunk
             full_tool_resp = " ".join(tool_chunks).strip()
+            self._append_chat_history(user_input, full_tool_resp)
             self.memory.add_conversation_turn(
                 user_text=user_input,
                 assistant_text=full_tool_resp,
