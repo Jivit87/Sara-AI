@@ -74,6 +74,8 @@ class StreamingASR:
         self.barge_in_detector = None
         self.backchannel_classifier = None
         self.state_manager = None
+        self.turn_predictor = None
+        self._latest_partial_text: str = ""
 
         self.backend_name = "none"
         self._model = None
@@ -217,11 +219,22 @@ class StreamingASR:
             if self.vad.is_speaking:
                 self.silence_after_speech_chunks += 1
                 self.audio_buffer.extend(audio_chunk.tobytes())
-                if self.silence_after_speech_chunks >= self.silence_required:
+                silence_ms = self.silence_after_speech_chunks * (self.chunk_size / self.sample_rate) * 1000.0
+                should_end = self.silence_after_speech_chunks >= self.silence_required
+                if self.turn_predictor is not None:
+                    tail_bytes = bytes(self.audio_buffer[-self.sample_rate * 2 :])
+                    tail_arr = np.frombuffer(tail_bytes, dtype=np.float32) if tail_bytes else None
+                    pred = self.turn_predictor.predict_end_of_turn(
+                        self._latest_partial_text, silence_ms, audio_tail=tail_arr
+                    )
+                    should_end = pred.action.value == "yield"
+
+                if should_end:
                     audio_duration = time.time() - self._speech_start_time
                     self.vad.is_speaking = False
                     self.silence_after_speech_chunks = 0
                     self._speech_chunk_count = 0
+                    self._latest_partial_text = ""
                     audio_copy = bytes(self.audio_buffer)
                     self.audio_buffer = bytearray()
                     threading.Thread(
@@ -235,8 +248,10 @@ class StreamingASR:
         if len(arr) / self.sample_rate < 0.25:
             return
         event = self.transcribe_array(arr, is_final=False)
-        if event.text and self.on_partial_transcript:
-            self.on_partial_transcript(event)
+        if event.text:
+            self._latest_partial_text = event.text
+            if self.on_partial_transcript:
+                self.on_partial_transcript(event)
 
     def _process_final(self, audio_bytes: bytes, audio_duration: float) -> None:
         arr = np.frombuffer(audio_bytes, dtype=np.float32)

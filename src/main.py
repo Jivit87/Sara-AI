@@ -30,6 +30,8 @@ from src.tts.streaming_tts import StreamingTTS
 from src.conversation.state_machine import StateManager, ConversationState
 from src.conversation.barge_in import BargeInDetector
 from src.conversation.backchannel import BackchannelClassifier
+from src.conversation.duplex_engine import FullDuplexEngine, DuplexState
+from src.conversation.turn_predictor import TurnTakingPredictor
 from src.emotion.fusion_engine import EmotionFusionEngine
 from src.emotion.response_adapter import EmotionalResponseAdapter
 
@@ -83,8 +85,10 @@ class SaraAI:
             aec_frontend=self.aec,
         )
 
-        # ─── Conversation management ─────────────────────────────────
+        # ─── Conversation management (Phase 4: Full-Duplex) ──────────
         self.state = StateManager()
+        self.duplex = FullDuplexEngine()
+        self.turn_predictor = TurnTakingPredictor()
         self.barge_in = BargeInDetector()
         self.backchannel = BackchannelClassifier()
         self.emotion = EmotionFusionEngine()
@@ -96,6 +100,7 @@ class SaraAI:
         self.stt.state_manager = self.state
         self.stt.barge_in_detector = self.barge_in
         self.stt.backchannel_classifier = self.backchannel
+        self.stt.turn_predictor = self.turn_predictor
         self.stt.on_speech_detected = self.handle_user_speech
         self.stt.on_barge_in = self.handle_barge_in
 

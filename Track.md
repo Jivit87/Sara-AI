@@ -15,7 +15,7 @@
 | **ASR Latency per Utterance** | ~400ms (batch, 480ms silence) | **StreamingASR** (Moonshine/MLX/FW + 384ms EOU + 256ms partials) | **-20% silence timer + incremental partials** | Phase 1 |
 | **Emotion Detection Accuracy** | ~30% (keyword only: `3/10` on suite) | **90.0% (`9/10`) + `3/3` subtext** (`5.19ms`/utterance) | **+60.0 pp (3× accuracy)** | Phase 3 |
 | **Memory Recall (LoCoMo-style)** | 0% (no cross-session / no KG) | **100% multi-hop KG hit (`0.503ms` PPR) + 3-tier memory** | **Multi-hop + bi-temporal** | Phase 2 |
-| **Turn Detection False Positive** | ~15–20% (fixed timer) | — | — | Phase 4 |
+| **Turn Detection False Positive** | ~15–20% (fixed 480ms; 100% on 550ms pauses) | **0.0% (`0/6`) + `192.0ms` EOU** (`12.8µs`/check) | **-60.0% EOU latency, -100% mid-thought cutoffs** | Phase 4 |
 | **BM25 Rebuild Time per add** | O(n) full retokenize | **Deferred (lazy dirty-flag + RLock)** | **Amortized to query time** | Phase 0 |
 
 ---
@@ -136,8 +136,15 @@ User finishes speaking
 
 > **Benchmark Scope & Note**: Measured via `benchmarks/test_phase3_emotion.py` on `/opt/homebrew/bin/python3.12` using controlled 16 kHz harmonic waveforms (varying F0, jitter, RMS, pause ratio) with the prosodic SER fallback (`funasr` not installed locally). Real `ProsodyAnalyzer`, `NeuralSER`, `EmotionFusionEngine`, and `EmotionalResponseAdapter` were executed.
 
-### Phase 4: Full-Duplex Conversation
-*(Pending)*
+### Phase 4: Full-Duplex Conversation (✅ Completed)
+| Metric | Before (v1.0) | After (Phase 4) | Improvement | Technique |
+|--------|---------------|-----------------|-------------|-----------|
+| Complete-Turn EOU Latency (N=6 turns) | `480.0ms` (fixed 15×32ms timer) | **`192.0ms`** (6×32ms adaptive EOU) | **-60.0%** | `TurnTakingPredictor` (syntactic completion + acoustic finality) |
+| Mid-Thought Pause False Cutoffs (550ms pauses) | `100.0%` (`6/6` cut off at 480ms) | **`0.0%` (`0/6`)** (extends to 768ms) | **-100% premature cutoffs** | Trailing hesitation & incomplete-word gating |
+| Turn Predictor Compute Latency | N/A | **`12.8µs` / check** | **Negligible (<0.02ms)** | Lightweight syntactic + RMS tail ratio |
+| Conversation State Model | 6-state half-duplex | **8-state overlap-aware** | **Full-duplex floor control** | `FullDuplexEngine` (`OVERLAP_USER_LEAD`, `OVERLAP_SARA_LEAD`, `COLLABORATIVE`) |
+
+> **Benchmark Scope & Note**: Measured via `benchmarks/test_phase4_duplex.py` on `/opt/homebrew/bin/python3.12` using 6 complete turns + 6 mid-thought pauses (550ms simulated thinking pause) and synthetic 16 kHz audio tails. Real `TurnTakingPredictor` and `FullDuplexEngine` were executed.
 
 ### Phase 5: Agentic Capabilities
 *(Pending)*
