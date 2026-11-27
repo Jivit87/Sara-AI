@@ -36,5 +36,6 @@ ENV/
 # Project Specific
 conversations/
 *.mov
-src/models/kokoro/kokoro-v0_19.onnx
+src/models/kokoro/*.onnx
+src/models/kokoro/*.bin
 src/models/kokoro/voices.json

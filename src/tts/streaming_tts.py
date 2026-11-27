@@ -130,19 +130,27 @@ class StreamingTTS:
             return False
 
     def _try_load_kokoro(self) -> bool:
-        model_path = os.path.abspath("src/models/kokoro/kokoro-v0_19.onnx")
-        voices_path = os.path.abspath("src/models/kokoro/voices.bin")
-        if not (os.path.exists(model_path) and os.path.exists(voices_path)):
-            return False
-        try:
-            from kokoro_onnx import Kokoro
+        candidates = [
+            ("src/models/kokoro/kokoro-v1.0.onnx", "src/models/kokoro/voices-v1.0.bin"),
+            ("src/models/kokoro/kokoro-v0_19.onnx", "src/models/kokoro/voices.bin"),
+        ]
+        for rel_model, rel_voices in candidates:
+            model_path = os.path.abspath(rel_model)
+            voices_path = os.path.abspath(rel_voices)
+            if not (os.path.exists(model_path) and os.path.exists(voices_path)):
+                continue
+            try:
+                from kokoro_onnx import Kokoro
 
-            self._kokoro = Kokoro(model_path, voices_path)
-            self.backend_name = "kokoro_onnx"
-            print("🔊 StreamingTTS loaded Kokoro-82M ONNX")
-            return True
-        except Exception:
-            return False
+                self._kokoro = Kokoro(model_path, voices_path)
+                # Warmup ONNX graph so first user turn has zero cold-start penalty
+                self._kokoro.create("Ready.", voice=self.voice, speed=1.0, lang="en-us")
+                self.backend_name = "kokoro_onnx"
+                print(f"🔊 StreamingTTS loaded Kokoro-82M ONNX ({os.path.basename(model_path)})")
+                return True
+            except Exception:
+                self._kokoro = None
+        return False
 
     def synthesize_chunk(self, text: str) -> Tuple[np.ndarray, int]:
         """Synthesize a single text clause into (float32_audio, sample_rate)."""

@@ -83,7 +83,10 @@ class TurnTakingPredictor:
         if last_word in INCOMPLETE_TRAILING_WORDS:
             return 0.12, f"incomplete_trailing_word:{last_word}"
 
-        if text[-1] in {".", "!", "?"}:
+        if text[-1] == "?" and len(words) >= 2:
+            return 0.92, "terminal_question"
+
+        if text[-1] in {".", "!"} and len(words) >= 4:
             return 0.92, "terminal_punctuation"
 
         if len(words) >= 4:

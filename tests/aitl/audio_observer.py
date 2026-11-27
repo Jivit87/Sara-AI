@@ -122,8 +122,14 @@ class AudioObserver:
         stutters = 0
         if asr_model is not None and len(arr) > sample_rate * 0.2:
             audio_16k = self._resample_to_16k(arr, sample_rate)
-            segments, _ = asr_model.transcribe(audio_16k, language="en", beam_size=3, vad_filter=False)
-            rt_text = " ".join(s.text for s in segments).strip()
+            if hasattr(asr_model, "transcribe"):
+                segments, _ = asr_model.transcribe(audio_16k, language="en", beam_size=3, vad_filter=False)
+                rt_text = " ".join(s.text for s in segments).strip()
+            elif hasattr(asr_model, "generate"):
+                import moonshine_onnx  # type: ignore
+
+                tokens = asr_model.generate(audio_16k[np.newaxis, :])
+                rt_text = moonshine_onnx.load_tokenizer().decode_batch(tokens)[0].strip()
             words = _normalize_words(rt_text)
             stutters = sum(1 for i in range(len(words) - 1) if words[i] == words[i + 1])
             if expected_text.strip():

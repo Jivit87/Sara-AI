@@ -101,7 +101,11 @@ class StreamingASR:
             import moonshine_onnx  # type: ignore
 
             self._model = moonshine_onnx.MoonshineOnnxModel(model_name="moonshine/base")
+            self._moonshine_tok = moonshine_onnx.load_tokenizer()
+            # Warmup ONNX graph so first live utterance hits ~16ms latency
+            self._model.generate(np.zeros((1, 16000), dtype=np.float32))
             self.backend_name = "moonshine"
+            self.partial_interval_chunks = 5  # ~160ms streaming partials
             print("🎤 StreamingASR loaded Moonshine ONNX (moonshine/base)")
             return True
         except Exception:
@@ -136,9 +140,13 @@ class StreamingASR:
         if self._model is not None and len(audio_array) > 0:
             if self.backend_name == "moonshine":
                 tokens = self._model.generate(audio_array[np.newaxis, :])
-                import moonshine_onnx  # type: ignore
+                tok = getattr(self, "_moonshine_tok", None)
+                if tok is None:
+                    import moonshine_onnx  # type: ignore
 
-                text = moonshine_onnx.load_tokenizer().decode_batch(tokens)[0].strip()
+                    tok = moonshine_onnx.load_tokenizer()
+                    self._moonshine_tok = tok
+                text = tok.decode_batch(tokens)[0].strip()
             elif self.backend_name == "mlx_whisper":
                 out = self._model.transcribe(
                     audio_array, path_or_hf_repo="mlx-community/whisper-small-mlx"

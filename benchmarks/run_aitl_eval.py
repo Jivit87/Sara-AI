@@ -138,6 +138,8 @@ def run_aitl_evaluation():
         )
         print(f"  [PASS] Scenario B (Barge-In): stop_latency={stop_latency_ms}ms | "
               f"interrupts={sara.duplex.user_interrupt_count} | behavior=Respond")
+        assert sara.duplex.user_interrupt_count >= 1, "Scenario B failed: no barge-in fired!"
+        assert health.wer is not None, "Scenario D failed: round-trip WER was None!"
 
         # ── Scenario C: Mid-Thought Hesitation (TOR == 0) ────────────────
         p_hold = sara.turn_predictor.predict_end_of_turn(

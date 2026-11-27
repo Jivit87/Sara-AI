@@ -147,13 +147,34 @@ class NeuralAudioFrontend:
         self.reference_buffer = ReferenceRingBuffer(sample_rate=sample_rate, max_seconds=2.0)
         self.backend = "nlms"
         self._dtln_session = None
+        self._webrtc_ap = None
+        self._webrtc_frame_size = 160
+        self._webrtc_rev_rem = np.zeros(0, dtype=np.int16)
+        self._webrtc_mic_rem = np.zeros(0, dtype=np.int16)
+        self._webrtc_lock = threading.Lock()
         self._nlms = NLMSAdaptiveFilter(filter_taps=128, step_size=0.25)
         self._denoiser = None
         self.current_speaker_rms: float = 0.0
 
         self._try_load_dtln(dtln_model_dir)
+        if self.backend == "nlms":
+            self._try_load_webrtc()
         if enable_denoiser:
             self._try_load_denoiser()
+
+    def _try_load_webrtc(self) -> None:
+        try:
+            from aec_audio_processing import AudioProcessor
+
+            ap = AudioProcessor(enable_aec=True, enable_ns=True, enable_agc=False)
+            ap.set_stream_format(self.sample_rate, 1)
+            ap.set_reverse_stream_format(self.sample_rate, 1)
+            ap.set_stream_delay(80)
+            self._webrtc_ap = ap
+            self._webrtc_frame_size = int(ap.get_frame_size())
+            self.backend = "webrtc_aec3"
+        except Exception:
+            self._webrtc_ap = None
 
     def _try_load_dtln(self, model_dir: str) -> None:
         model_1 = os.path.join(model_dir, "dtln_aec_128_1.onnx")
@@ -192,6 +213,15 @@ class NeuralAudioFrontend:
             x_old = np.linspace(0.0, 1.0, len(arr), endpoint=False)
             x_new = np.linspace(0.0, 1.0, target_len, endpoint=False)
             arr = np.interp(x_new, x_old, arr).astype(np.float32)
+        if self._webrtc_ap is not None and len(arr) > 0:
+            pcm16 = np.clip(arr * 32767.0, -32768.0, 32767.0).astype(np.int16)
+            with self._webrtc_lock:
+                buf = np.concatenate([self._webrtc_rev_rem, pcm16])
+                fs = self._webrtc_frame_size
+                n_full = (len(buf) // fs) * fs
+                for i in range(0, n_full, fs):
+                    self._webrtc_ap.process_reverse_stream(buf[i : i + fs].tobytes())
+                self._webrtc_rev_rem = buf[n_full:]
         self.reference_buffer.push(arr)
 
     def process_frame(
@@ -202,6 +232,25 @@ class NeuralAudioFrontend:
         If `reference_frame` is None, pops matching samples from `reference_buffer`.
         """
         mic = np.asarray(mic_frame, dtype=np.float32).reshape(-1)
+        if self._webrtc_ap is not None and reference_frame is None and len(mic) > 0:
+            pcm16 = np.clip(mic * 32767.0, -32768.0, 32767.0).astype(np.int16)
+            with self._webrtc_lock:
+                buf = np.concatenate([self._webrtc_mic_rem, pcm16])
+                fs = self._webrtc_frame_size
+                n_full = (len(buf) // fs) * fs
+                out_chunks = []
+                for i in range(0, n_full, fs):
+                    cleaned_bytes = self._webrtc_ap.process_stream(buf[i : i + fs].tobytes())
+                    out_chunks.append(np.frombuffer(cleaned_bytes, dtype=np.int16))
+                self._webrtc_mic_rem = buf[n_full:]
+            if out_chunks:
+                cleaned = np.concatenate(out_chunks).astype(np.float32) / 32768.0
+                if len(cleaned) >= len(mic):
+                    return cleaned[: len(mic)]
+                out = mic.copy()
+                out[: len(cleaned)] = cleaned
+                return out
+            return mic
         ref = (
             np.asarray(reference_frame, dtype=np.float32).reshape(-1)
             if reference_frame is not None

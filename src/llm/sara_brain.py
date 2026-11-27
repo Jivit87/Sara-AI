@@ -449,7 +449,11 @@ Be real. Be present. Be human in the ways that matter. Care genuinely, respond n
 
         # Analyze state and build context (same as non-streaming path)
         user_state = self._analyze_user_state(user_input, emotional_state)
-        memories = self.memory.retrieve_relevant_memories(user_input, limit=5)
+        # Adaptive RAG gate: skip 260ms retrieval on trivial short turns without memory cues
+        low_in = user_input.lower()
+        memory_cues = ("remember", "last time", "earlier", "yesterday", "name", "who", "when", "my ", "told you")
+        skip_rag = len(user_input.split()) <= 4 and not any(c in low_in for c in memory_cues)
+        memories = [] if skip_rag else self.memory.retrieve_relevant_memories(user_input, limit=5)
         context_prompt = self._build_dynamic_context(
             user_input, emotional_state, visual_context, user_state, memories
         )

@@ -110,6 +110,7 @@ class SaraAI:
         self.stt.barge_in_detector = self.barge_in
         self.stt.backchannel_classifier = self.backchannel
         self.stt.turn_predictor = self.turn_predictor
+        self.stt.on_partial_transcript = lambda _ev: None  # Enable live partials for TurnTakingPredictor
         self.stt.on_speech_detected = self.handle_user_speech
         self.stt.on_barge_in = self.handle_barge_in
 
@@ -118,6 +119,8 @@ class SaraAI:
         self._silence_thread = None
         self._last_silence_tier = -1  # Track which tier was last triggered
         self._last_emotional_state = "neutral"
+        self._pending_user_turn = None
+        self._pending_lock = threading.Lock()
 
         print("\n✓ Sara AI ready!\n")
 
@@ -130,15 +133,20 @@ class SaraAI:
             return
 
         # Serialize turns; if previous turn is still winding down after an
-        # interruption, wait briefly (up to 0.5s) instead of dropping user speech.
+        # interruption, wait briefly (up to 0.5s), otherwise queue 1 pending turn
+        # so user speech is never silently dropped.
         if self.state.state == ConversationState.INTERRUPTED:
             acquired = self._turn_lock.acquire(timeout=0.5)
         else:
             acquired = self._turn_lock.acquire(blocking=False)
         if not acquired:
+            with self._pending_lock:
+                self._pending_user_turn = (transcription, audio_duration)
             return
         if self.state.state in (ConversationState.PROCESSING, ConversationState.SPEAKING):
             self._turn_lock.release()
+            with self._pending_lock:
+                self._pending_user_turn = (transcription, audio_duration)
             return
 
         self.state.touch()
@@ -252,6 +260,14 @@ class SaraAI:
             self.state.touch()
             if self._turn_lock.locked():
                 self._turn_lock.release()
+            # Drain any speech queued while the previous turn was finishing
+            pending = None
+            with self._pending_lock:
+                if self._pending_user_turn is not None:
+                    pending = self._pending_user_turn
+                    self._pending_user_turn = None
+            if pending is not None and self.is_active:
+                self.handle_user_speech(pending[0], pending[1])
 
     # ─── Barge-in handling ───────────────────────────────────────────
 
