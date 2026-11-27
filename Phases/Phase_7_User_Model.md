@@ -1,7 +1,7 @@
 # Phase 7 — User Modeling & Theory of Mind (She Knows You)
 
 > **Priority**: 🟡 P1
-> **Status**: ⏳ Pending
+> **Status**: ✅ Completed
 > **Goal**: Persistent user model + belief/intent inference + anti-sycophancy
 
 ---

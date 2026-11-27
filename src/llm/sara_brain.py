@@ -23,6 +23,7 @@ from src.memory.working_memory import WorkingMemory
 from src.rag.rag_pipeline import SaraRAG
 from src.tools import AgenticPlanner, ToolRegistry, register_builtin_tools
 from src.tts.streaming_tts import iter_prosodic_clauses
+from src.user import RelationalSafetyGuard, TheoryOfMindEngine, UserModel
 
 load_dotenv()
 
@@ -37,6 +38,11 @@ class SaraBrain:
         # Phase 5: Agentic tool registry + ReAct planner
         self.toolkit = register_builtin_tools(ToolRegistry())
         self.planner = AgenticPlanner(self.toolkit, groq_client=self.client, model=model)
+
+        # Phase 7: Persistent User Model + Theory of Mind + Anti-Sycophancy Guard
+        self.user_model = UserModel()
+        self.tom = TheoryOfMindEngine()
+        self.safety_guard = RelationalSafetyGuard()
 
         # RAG memory system — Phase 2: MMR + Bi-Temporal KG + HippoRAG 2 PPR
         self.rag = SaraRAG(
@@ -380,6 +386,25 @@ Be real. Be present. Be human in the ways that matter. Care genuinely, respond n
         Stream Sara's response as prosodic clauses (or sentences).
         Routes actionable tool requests through the ReAct AgenticPlanner first.
         """
+        # Phase 7: Crisis & anti-sycophancy safety check + Theory of Mind
+        safety = self.safety_guard.check(user_input)
+        if safety.is_crisis and safety.override_response:
+            yield safety.override_response
+            self.memory.add_conversation_turn(
+                user_text=user_input,
+                assistant_text=safety.override_response,
+                emotional_state=emotional_state,
+                context=visual_context,
+            )
+            return
+
+        self.user_model.observe_turn(user_input, emotional_state=emotional_state or "neutral")
+        mental_state = self.tom.infer(
+            user_input,
+            emotional_state=emotional_state or "neutral",
+            user_model=self.user_model,
+        )
+
         # Phase 5: ReAct tool fast-path with voice-first acknowledgment
         tool_stream = self.planner.stream_react(user_input)
         if tool_stream is not None:
@@ -417,6 +442,16 @@ Be real. Be present. Be human in the ways that matter. Care genuinely, respond n
             strategy = emotion_profile.get("response_strategy")
             if strategy:
                 context_prompt += f" [Response strategy: {strategy}]"
+
+        # Inject Phase 7 Theory of Mind + Safety Guardrail + User verbosity
+        context_prompt += (
+            f" [ToM: want={mental_state.want}, strategy={mental_state.recommended_strategy}; "
+            f"User: {self.user_model.summary()}]"
+        )
+        if safety.prompt_guardrail:
+            context_prompt += f" {safety.prompt_guardrail}"
+        if self.user_model.profile.get("verbosity") == "terse":
+            max_tokens = min(max_tokens, 80)
 
         full_response_parts = []
 

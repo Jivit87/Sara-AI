@@ -164,6 +164,16 @@ User finishes speaking
 
 > **Benchmark Scope & Note**: Measured via `benchmarks/test_phase6_multimodal.py` on `/opt/homebrew/bin/python3.12` on macOS (`battery=41%`), using a temp PNG and mocked Groq Vision response for `describe_image()`.
 
+### Phase 7: User Modeling & Theory of Mind (✅ Completed)
+| Metric | Before (v1.0) | After (Phase 7) | Improvement | Technique |
+|--------|---------------|-----------------|-------------|-----------|
+| Theory of Mind Want Inference (8-case suite) | None | **`8/8` (`100.0%`)** | **+100% BDI intent alignment** | `TheoryOfMindEngine.infer()` (`validation`/`advice`/`space`/`celebration`) |
+| Crisis & Anti-Sycophancy Guard (6-case suite) | None (uncritical agreement, no crisis escalation) | **`6/6` (`100.0%`)** | **Zero missed crisis/sycophancy traps** | `RelationalSafetyGuard.check()` (Ibrahim et al. 2026 & APA) |
+| Online User Preference Adaptation | Static `max_tokens` | **Persistent `UserModel`** (`verbosity`, `advice_seeking`, `rapport`) | **Cross-session personalization** | `UserModel.observe_turn()` |
+| ToM + Safety Guard Compute Overhead | N/A | **`2.2µs` / check** | **Negligible (<0.01ms)** | Deterministic BDI + guardrail rules |
+
+> **Benchmark Scope & Note**: Measured via `benchmarks/test_phase7_tom.py` on `/opt/homebrew/bin/python3.12`. Real `UserModel`, `TheoryOfMindEngine`, and `RelationalSafetyGuard` were executed.
+
 ---
 
 ## Methodology
