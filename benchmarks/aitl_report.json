@@ -1,17 +1,17 @@
 {
   "false_interruptions": 0,
-  "v2v_elapsed_ms": 5565.7,
-  "barge_in_stop_latency_ms": 15.3,
+  "v2v_elapsed_ms": 5004.5,
+  "barge_in_stop_latency_ms": 15.45,
   "audio_health": {
     "duration_s": 3.744,
     "sample_rate": 24000,
-    "peak": 0.6535,
-    "rms": 0.0802,
+    "peak": 0.6058,
+    "rms": 0.0673,
     "clipped_samples": 0,
     "nan_count": 0,
     "click_spike_frames": 0,
-    "max_internal_gap_ms": 720.0,
-    "roundtrip_transcript": "I'm actually Sarah.  Just Sarah.",
+    "max_internal_gap_ms": 1190.0,
+    "roundtrip_transcript": "It's Sarah. Just Sarah.",
     "wer": 0.0,
     "word_stutters": 0,
     "passed": true

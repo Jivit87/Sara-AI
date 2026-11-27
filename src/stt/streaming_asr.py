@@ -150,8 +150,31 @@ class StreamingASR:
                     language="en",
                     beam_size=1 if not is_final else 5,
                     vad_filter=is_final,
+                    condition_on_previous_text=False,
+                    no_speech_threshold=0.55,
+                    log_prob_threshold=-0.85,
+                    compression_ratio_threshold=2.2,
                 )
-                text = " ".join(seg.text for seg in segments).strip()
+                valid_segs = []
+                for seg in segments:
+                    if getattr(seg, "no_speech_prob", 0.0) > 0.55:
+                        continue
+                    if getattr(seg, "avg_logprob", 0.0) < -0.95:
+                        continue
+                    if getattr(seg, "compression_ratio", 1.0) > 2.2:
+                        continue
+                    valid_segs.append(seg.text)
+                text = " ".join(valid_segs).strip()
+                if text and text.lower().strip(".!,? ") in {
+                    "thank you for watching",
+                    "thanks for watching",
+                    "thank you",
+                    "please subscribe",
+                    "you",
+                }:
+                    rms = float(np.sqrt(np.mean(audio_array ** 2)))
+                    if rms < 0.025:
+                        text = ""
 
         latency_ms = (time.perf_counter() - t0) * 1000.0
         return TranscriptEvent(
@@ -174,15 +197,16 @@ class StreamingASR:
             audio_chunk = self.aec_frontend.process_frame(audio_chunk)
 
         is_speech, prob = self.vad.is_speech(audio_chunk)
+        chunk_rms = float(np.sqrt(np.mean(audio_chunk ** 2)))
 
         if (
             self.state_manager
             and self.state_manager.is_speaking
             and self.barge_in_detector
         ):
-            if prob > 0.3:
+            if prob > 0.5 and chunk_rms >= self.barge_in_detector.energy_threshold:
                 self._barge_in_audio_buffer.extend(audio_chunk.tobytes())
-            else:
+            elif prob <= 0.3:
                 self._barge_in_audio_buffer = bytearray()
 
             if self.barge_in_detector.check(audio_chunk, prob):
@@ -194,7 +218,7 @@ class StreamingASR:
                     self.on_barge_in()
             return
 
-        if is_speech:
+        if is_speech and (self.vad.is_speaking or chunk_rms >= 0.006):
             self.silence_after_speech_chunks = 0
             self._speech_chunk_count += 1
             if not self.vad.is_speaking:
@@ -256,6 +280,11 @@ class StreamingASR:
     def _process_final(self, audio_bytes: bytes, audio_duration: float) -> None:
         arr = np.frombuffer(audio_bytes, dtype=np.float32)
         if len(arr) / self.sample_rate < self.min_audio_seconds:
+            return
+        # Reject low-energy ambient noise / tail echo before Whisper can hallucinate
+        rms = float(np.sqrt(np.mean(arr ** 2)))
+        peak = float(np.max(np.abs(arr))) if len(arr) else 0.0
+        if rms < 0.008 and peak < 0.030:
             return
         event = self.transcribe_array(arr, is_final=True)
         if not event.text:

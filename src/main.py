@@ -270,6 +270,7 @@ class SaraAI:
         self.stt.pause()  # Full pause for greeting only
         try:
             self.tts.speak(text)
+            time.sleep(0.25)  # Let CoreAudio output buffer drain before mic resumes
         except Exception as e:
             print(f"❌ Error speaking: {e}")
         finally:
