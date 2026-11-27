@@ -23,7 +23,13 @@ from src.memory.working_memory import WorkingMemory
 from src.rag.rag_pipeline import SaraRAG
 from src.tools import AgenticPlanner, ToolRegistry, register_builtin_tools
 from src.tts.streaming_tts import iter_prosodic_clauses
-from src.user import RelationalSafetyGuard, TheoryOfMindEngine, UserModel
+from src.user import (
+    AdaptiveOptimizer,
+    ConversationEvaluator,
+    RelationalSafetyGuard,
+    TheoryOfMindEngine,
+    UserModel,
+)
 
 load_dotenv()
 
@@ -43,6 +49,11 @@ class SaraBrain:
         self.user_model = UserModel()
         self.tom = TheoryOfMindEngine()
         self.safety_guard = RelationalSafetyGuard()
+
+        # Phase 8: Self-Improving Conversation Evaluator + Adaptive Optimizer
+        self.evaluator = ConversationEvaluator()
+        self.optimizer = AdaptiveOptimizer()
+        self._last_sara_response: Optional[str] = None
 
         # RAG memory system — Phase 2: MMR + Bi-Temporal KG + HippoRAG 2 PPR
         self.rag = SaraRAG(
@@ -386,6 +397,14 @@ Be real. Be present. Be human in the ways that matter. Care genuinely, respond n
         Stream Sara's response as prosodic clauses (or sentences).
         Routes actionable tool requests through the ReAct AgenticPlanner first.
         """
+        # Phase 8: Score previous turn from observable user follow-up
+        if self._last_sara_response:
+            q_score = self.evaluator.score_turn(
+                sara_response=self._last_sara_response,
+                user_next_response=user_input,
+            )
+            self.optimizer.record_and_update(q_score)
+
         # Phase 7: Crisis & anti-sycophancy safety check + Theory of Mind
         safety = self.safety_guard.check(user_input)
         if safety.is_crisis and safety.override_response:
@@ -516,6 +535,7 @@ Be real. Be present. Be human in the ways that matter. Care genuinely, respond n
 
         # Save to memory after full response is assembled (same as non-streaming)
         sara_response = full_response_final.strip()
+        self._last_sara_response = sara_response
         self._append_chat_history(user_input, sara_response)
         self._track_conversation_patterns(sara_response)
         self.memory.add_conversation_turn(

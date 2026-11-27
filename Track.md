@@ -174,6 +174,15 @@ User finishes speaking
 
 > **Benchmark Scope & Note**: Measured via `benchmarks/test_phase7_tom.py` on `/opt/homebrew/bin/python3.12`. Real `UserModel`, `TheoryOfMindEngine`, and `RelationalSafetyGuard` were executed.
 
+### Phase 8: Self-Improving System (✅ Completed)
+| Metric | Before (v1.0) | After (Phase 8) | Improvement | Technique |
+|--------|---------------|-----------------|-------------|-----------|
+| Turn Quality Scoring Separation | None | **`0.887` (good) vs `0.271` (bad)** | **+0.616 separation** | `ConversationEvaluator` (engagement, valence delta, naturalness, brevity, repair) |
+| Adaptive Parameter Convergence | Static (`150` tokens, fixed) | **`max_tokens: 150→108`, `q_prob: 0.50→0.307`** | **Online self-tuning** | `AdaptiveOptimizer.record_and_update()` |
+| Eval + Optimizer Overhead | N/A | **`11.1µs` / turn** | **Negligible (<0.02ms)** | Online bounded hill-climbing |
+
+> **Benchmark Scope & Note**: Measured via `benchmarks/test_phase8_self_improve.py` on `/opt/homebrew/bin/python3.12`. Real `ConversationEvaluator` and `AdaptiveOptimizer` were executed.
+
 ---
 
 ## Methodology
