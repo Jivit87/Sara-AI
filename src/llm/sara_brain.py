@@ -19,7 +19,9 @@ from typing import Optional, Dict, Generator
 from datetime import datetime
 
 from src.memory.conversation_memory import ConversationMemory
+from src.memory.working_memory import WorkingMemory
 from src.rag.rag_pipeline import SaraRAG
+from src.tts.streaming_tts import iter_prosodic_clauses
 
 load_dotenv()
 
@@ -29,16 +31,19 @@ class SaraBrain:
         self.client = Groq(api_key=os.getenv("GROQ_API_KEY"))
         self.model = model
         self.memory = ConversationMemory()
+        self.working_memory = WorkingMemory()
 
-        # RAG memory system — SOTA 2025 pipeline
+        # RAG memory system — Phase 2: MMR + Bi-Temporal KG + HippoRAG 2 PPR
         self.rag = SaraRAG(
             groq_client=self.client,
             persist_directory="./data/chroma_db",
-            use_reranker=False,                # Disabled for voice latency
-            use_recontextualization=False,     # Disabled for voice latency
+            use_reranker=False,                # Optional cross-encoder (enable on GPU/local)
+            use_recontextualization=False,     # Disabled on hot path for voice speed
             use_hyde=False,                    # Disabled for voice latency
             use_decomposition=False,           # Disabled for voice latency
-            use_mmr=False,                     # Disabled for voice latency
+            use_mmr=True,                      # Re-enabled: deduplicates redundant memories
+            use_knowledge_graph=True,          # Bi-temporal KG + HippoRAG 2 PPR
+            working_memory=self.working_memory,
             top_k_final=5,
         )
         
@@ -51,6 +56,9 @@ class SaraBrain:
             "last_emotion_noticed": None,
             "silence_count": 0,
         }
+        # Multi-turn sliding window (last 6 exchanges = 12 messages)
+        self.chat_history: list[Dict[str, str]] = []
+        self.max_history_messages = 12
 
         print(f"🧠 Sara's brain initialized with {model}")
 
@@ -207,6 +215,11 @@ Be real. Be present. Be human in the ways that matter. Care genuinely, respond n
         if self.conversation_state["consecutive_questions_asked"] > 2:
             context_parts.append("You've asked several questions. Maybe just respond this time.")
             
+        # Tier 1 Working Memory (always in-prompt)
+        wm_block = self.working_memory.render_prompt_block()
+        if wm_block:
+            context_parts.append(wm_block)
+
         # Recent memory context (natural language)
         if memories:
             recent_context = " Earlier they mentioned: " + "; ".join(memories[-3:])
@@ -304,13 +317,15 @@ Be real. Be present. Be human in the ways that matter. Care genuinely, respond n
             max_tokens = 150  # Normal conversation
 
         try:
+            messages = [
+                {"role": "system", "content": self.system_prompt},
+                {"role": "system", "content": context_prompt},
+                *self.chat_history[-self.max_history_messages :],
+                {"role": "user", "content": user_input},
+            ]
             response = self.client.chat.completions.create(
                 model=self.model,
-                messages=[
-                    {"role": "system", "content": self.system_prompt},
-                    {"role": "system", "content": context_prompt},
-                    {"role": "user", "content": user_input},
-                ],
+                messages=messages,
                 temperature=temperature,
                 max_tokens=max_tokens,
                 top_p=0.9,
@@ -319,6 +334,7 @@ Be real. Be present. Be human in the ways that matter. Care genuinely, respond n
             )
 
             sara_response = response.choices[0].message.content.strip()
+            self._append_chat_history(user_input, sara_response)
             
             # Track conversation patterns
             self._track_conversation_patterns(sara_response)
@@ -352,6 +368,7 @@ Be real. Be present. Be human in the ways that matter. Care genuinely, respond n
         user_input: str,
         emotional_state: Optional[str] = "neutral",
         visual_context: Optional[str] = None,
+        clause_streaming: bool = True,
     ) -> Generator[str, None, None]:
         """
         Stream Sara's response as sentence-sized text chunks.
@@ -380,54 +397,54 @@ Be real. Be present. Be human in the ways that matter. Care genuinely, respond n
         else:
             max_tokens = 150
 
-        # Sentence endings that trigger a TTS chunk flush
-        SENTENCE_ENDINGS = {".", "!", "?"}
-        MIN_CHUNK_WORDS = 3  # Don't speak tiny fragments
-
-        text_buffer = ""
-        full_response = ""
+        full_response_parts = []
 
         try:
+            messages = [
+                {"role": "system", "content": self.system_prompt},
+                {"role": "system", "content": context_prompt},
+                *self.chat_history[-self.max_history_messages :],
+                {"role": "user", "content": user_input},
+            ]
             stream = self.client.chat.completions.create(
                 model=self.model,
-                messages=[
-                    {"role": "system", "content": self.system_prompt},
-                    {"role": "system", "content": context_prompt},
-                    {"role": "user", "content": user_input},
-                ],
+                messages=messages,
                 temperature=temperature,
                 max_tokens=max_tokens,
                 top_p=0.9,
                 frequency_penalty=0.3,
                 presence_penalty=0.2,
-                stream=True,  # ← the key difference
+                stream=True,
             )
 
-            for chunk in stream:
-                token = chunk.choices[0].delta.content
-                if token is None:
-                    continue
+            def _token_iter():
+                for chunk in stream:
+                    token = chunk.choices[0].delta.content
+                    if token is not None:
+                        full_response_parts.append(token)
+                        yield token
 
-                text_buffer += token
-                full_response += token
-
-                # Flush buffer to TTS when we hit a sentence boundary
-                # and have enough words to be worth synthesising
-                stripped = text_buffer.rstrip()
-                if (
-                    stripped
-                    and stripped[-1] in SENTENCE_ENDINGS
-                    and len(stripped.split()) >= MIN_CHUNK_WORDS
-                ):
-                    yield text_buffer
-                    text_buffer = ""
-
-            # Yield any remaining text (e.g. response ends without punctuation)
-            if text_buffer.strip():
-                yield text_buffer
-                full_response_final = full_response
+            if clause_streaming:
+                for clause in iter_prosodic_clauses(_token_iter()):
+                    yield clause
             else:
-                full_response_final = full_response
+                SENTENCE_ENDINGS = {".", "!", "?"}
+                MIN_CHUNK_WORDS = 3
+                text_buffer = ""
+                for token in _token_iter():
+                    text_buffer += token
+                    stripped = text_buffer.rstrip()
+                    if (
+                        stripped
+                        and stripped[-1] in SENTENCE_ENDINGS
+                        and len(stripped.split()) >= MIN_CHUNK_WORDS
+                    ):
+                        yield text_buffer
+                        text_buffer = ""
+                if text_buffer.strip():
+                    yield text_buffer
+
+            full_response_final = "".join(full_response_parts)
 
         except Exception as e:
             print(f"❌ Groq streaming error: {e}")
@@ -443,6 +460,7 @@ Be real. Be present. Be human in the ways that matter. Care genuinely, respond n
 
         # Save to memory after full response is assembled (same as non-streaming)
         sara_response = full_response_final.strip()
+        self._append_chat_history(user_input, sara_response)
         self._track_conversation_patterns(sara_response)
         self.memory.add_conversation_turn(
             user_text=user_input,
@@ -452,6 +470,15 @@ Be real. Be present. Be human in the ways that matter. Care genuinely, respond n
         )
         if emotional_state and emotional_state != "neutral":
             self.conversation_state["last_emotion_noticed"] = emotional_state
+
+    def _append_chat_history(self, user_input: str, sara_response: str) -> None:
+        """Append turn to sliding-window multi-turn chat history."""
+        if user_input:
+            self.chat_history.append({"role": "user", "content": user_input})
+        if sara_response:
+            self.chat_history.append({"role": "assistant", "content": sara_response})
+        if len(self.chat_history) > self.max_history_messages:
+            self.chat_history = self.chat_history[-self.max_history_messages :]
 
     def reset_conversation_state(self):
         """
@@ -465,4 +492,5 @@ Be real. Be present. Be human in the ways that matter. Care genuinely, respond n
             "last_emotion_noticed": None,
             "silence_count": 0,
         }
+        self.chat_history = []
         print("🔄 Conversation state reset")

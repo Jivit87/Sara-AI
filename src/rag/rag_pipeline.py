@@ -26,13 +26,18 @@ Implements 2025 SOTA:
   - Time-decay + MMR diversity
 """
 
+import queue
+import threading
 import time
 import uuid
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from groq import Groq
 
+from src.memory.consolidation_engine import MemoryConsolidator
+from src.memory.working_memory import WorkingMemory
 from src.rag.indexer import ConversationTurn, MemoryIndexer
+from src.rag.knowledge_graph import TemporalKnowledgeGraph
 from src.rag.query_processor import QueryProcessor
 from src.rag.reranker import CrossEncoderReranker
 from src.rag.retriever import HybridRetriever, MemoryChunk
@@ -58,6 +63,9 @@ class SaraRAG:
         use_decomposition: bool = False,  # Disabled for voice speed
         use_recontextualization: bool = True, # Adds ~600ms latency
         use_mmr: bool = True,
+        use_knowledge_graph: bool = True,
+        kg_path: str = "./data/knowledge_graph.json",
+        working_memory: Optional[WorkingMemory] = None,
         top_k_final: int = 5,
     ):
         self.groq = groq_client
@@ -67,6 +75,7 @@ class SaraRAG:
         self.use_decomposition = use_decomposition
         self.use_recontextualization = use_recontextualization
         self.use_mmr = use_mmr
+        self.use_knowledge_graph = use_knowledge_graph
         self.top_k_final = top_k_final
 
         # Component initialization
@@ -91,11 +100,88 @@ class SaraRAG:
         if not use_reranker:
             print("[RAG] ✓ Reranker disabled")
 
-        # Session turn buffer
+        # Tier 3 Bi-Temporal KG + HippoRAG 2 PPR + Sleep-time Consolidator
+        self.working_memory = working_memory
+        self.knowledge_graph = (
+            TemporalKnowledgeGraph(persist_path=kg_path)
+            if use_knowledge_graph
+            else None
+        )
+        self.consolidator = (
+            MemoryConsolidator(
+                knowledge_graph=self.knowledge_graph,
+                working_memory=self.working_memory,
+                groq_client=groq_client,
+            )
+            if self.knowledge_graph is not None
+            else None
+        )
+
+        # Session turn buffer (thread-safe)
+        self._state_lock = threading.RLock()
         self._session_turns: List[ConversationTurn] = []
         self._recent_context: str = ""  # Running conversation context
 
-        print(f"[RAG] ✓ Pipeline ready | session={self.session_id}")
+        # Async background ingestion queue & worker
+        self._ingest_queue: "queue.Queue[Optional[Tuple[ConversationTurn, str]]]" = queue.Queue()
+        self._ingest_stop = threading.Event()
+        self._ingest_thread = threading.Thread(
+            target=self._ingest_worker,
+            name="sara-rag-ingest",
+            daemon=True,
+        )
+        self._ingest_thread.start()
+
+        print(f"[RAG] ✓ Pipeline ready (async ingestion) | session={self.session_id}")
+
+    # ------------------------------------------------------------------ #
+    # BACKGROUND INGESTION WORKER                                          #
+    # ------------------------------------------------------------------ #
+
+    def _ingest_worker(self) -> None:
+        """Background consumer that indexes turns without blocking voice loop."""
+        while not self._ingest_stop.is_set():
+            try:
+                item = self._ingest_queue.get(timeout=0.2)
+            except queue.Empty:
+                continue
+
+            if item is None:
+                self._ingest_queue.task_done()
+                break
+
+            turn, context_snapshot = item
+            try:
+                chunks = self.indexer.index_turn(
+                    turn, recent_context=context_snapshot
+                )
+                if chunks:
+                    self.retriever.add_memories_batch(chunks)
+            except Exception as e:
+                print(f"[RAG] Background ingestion error: {e}")
+            finally:
+                self._ingest_queue.task_done()
+
+    def wait_for_pending_ingestion(self, timeout: Optional[float] = 10.0) -> bool:
+        """Wait until all queued turns have finished indexing."""
+        if timeout is None:
+            self._ingest_queue.join()
+            return True
+
+        deadline = time.time() + timeout
+        while self._ingest_queue.unfinished_tasks > 0:
+            if time.time() >= deadline:
+                return False
+            time.sleep(0.02)
+        return True
+
+    def shutdown(self, timeout: float = 5.0) -> None:
+        """Flush queued turns and stop the background ingestion worker."""
+        self.wait_for_pending_ingestion(timeout=timeout)
+        self._ingest_stop.set()
+        self._ingest_queue.put(None)
+        if self._ingest_thread.is_alive():
+            self._ingest_thread.join(timeout=2.0)
 
     # ------------------------------------------------------------------ #
     # INGESTION API                                                        #
@@ -107,10 +193,14 @@ class SaraRAG:
         text: str,
         emotional_state: str = "neutral",
         index_immediately: bool = True,
+        async_mode: bool = True,
     ) -> None:
         """
         Store a conversation turn in memory.
         Call after every user message AND Sara response.
+
+        When async_mode=True (default), indexing is offloaded to a background
+        worker queue so the real-time voice loop never blocks on LLM/DB calls.
         """
         turn = ConversationTurn(
             speaker=speaker,
@@ -119,31 +209,42 @@ class SaraRAG:
             emotional_state=emotional_state,
             session_id=self.session_id,
         )
-        self._session_turns.append(turn)
+        with self._state_lock:
+            self._session_turns.append(turn)
 
-        # Update running context (for contextual retrieval prefix)
-        self._recent_context += f"\n{speaker}: {text}"
-        ctx_lines = self._recent_context.strip().split("\n")
-        if len(ctx_lines) > 6:
-            self._recent_context = "\n".join(ctx_lines[-6:])
+            # Update running context (for contextual retrieval prefix)
+            self._recent_context += f"\n{speaker}: {text}"
+            ctx_lines = self._recent_context.strip().split("\n")
+            if len(ctx_lines) > 6:
+                self._recent_context = "\n".join(ctx_lines[-6:])
+            context_snapshot = self._recent_context
 
         if index_immediately:
-            chunks = self.indexer.index_turn(
-                turn, recent_context=self._recent_context
-            )
-            if chunks:
-                self.retriever.add_memories_batch(chunks)
+            if async_mode:
+                self._ingest_queue.put((turn, context_snapshot))
+            else:
+                chunks = self.indexer.index_turn(
+                    turn, recent_context=context_snapshot
+                )
+                if chunks:
+                    self.retriever.add_memories_batch(chunks)
 
     def flush_session(self) -> None:
         """
-        End of session — create session-level summary chunk
-        for high-level long-term memory retrieval.
+        End of session — wait for pending async turns, then create a
+        session-level summary chunk for long-term memory retrieval.
         """
-        if len(self._session_turns) >= 3:
+        self.wait_for_pending_ingestion(timeout=10.0)
+        with self._state_lock:
+            turns_snapshot = list(self._session_turns)
+            self._session_turns = []
+            self._recent_context = ""
+
+        if len(turns_snapshot) >= 3:
             print(
-                f"[RAG] Flushing session ({len(self._session_turns)} turns)..."
+                f"[RAG] Flushing session ({len(turns_snapshot)} turns)..."
             )
-            session_chunks = self.indexer.index_session(self._session_turns)
+            session_chunks = self.indexer.index_session(turns_snapshot)
             # Only add the session summary (avoid re-indexing individual turns)
             summary_chunks = [
                 c
@@ -153,8 +254,24 @@ class SaraRAG:
             if summary_chunks:
                 self.retriever.add_memories_batch(summary_chunks)
                 print("[RAG] ✓ Session summary indexed")
-        self._session_turns = []
-        self._recent_context = ""
+
+        # Sleep-time consolidation: Episodic -> Bi-Temporal Semantic KG
+        if self.consolidator is not None and turns_snapshot:
+            episodes = [
+                {
+                    "id": f"{self.session_id}_{i}",
+                    "speaker": t.speaker,
+                    "text": t.text,
+                    "timestamp": t.timestamp,
+                    "emotional_state": t.emotional_state,
+                }
+                for i, t in enumerate(turns_snapshot)
+            ]
+            res = self.consolidator.consolidate(episodes)
+            print(
+                f"[RAG] ✓ Sleep-time consolidation: +{res['facts_added']} facts, "
+                f"{res['facts_superseded']} superseded, {res['passages_linked']} passages"
+            )
 
     # ------------------------------------------------------------------ #
     # RETRIEVAL API                                                        #
@@ -223,7 +340,38 @@ class SaraRAG:
             queries=unique_queries, top_k=15
         )
 
-        if not candidates:
+        # Stage 2b: HippoRAG 2 Multi-Hop Graph PPR (if KG populated)
+        kg_facts_block = ""
+        if self.knowledge_graph is not None:
+            ppr_res = self.knowledge_graph.ppr_retrieve(
+                query=processed["rewritten"],
+                top_k_passages=3,
+                top_k_facts=5,
+            )
+            existing_ids = {c.id for c in candidates}
+            for pnode, ppr_score in ppr_res.get("passages", []):
+                gid = f"kg_{pnode.episode_id}"
+                if gid not in existing_ids:
+                    candidates.append(
+                        MemoryChunk(
+                            id=gid,
+                            text=pnode.text,
+                            metadata={
+                                "chunk_type": "kg_passage",
+                                "speaker": "user",
+                                "timestamp": pnode.timestamp,
+                                "raw_text": pnode.text,
+                            },
+                            final_score=ppr_score,
+                        )
+                    )
+            active_facts = ppr_res.get("facts", [])
+            if active_facts:
+                kg_facts_block = "ACTIVE KNOWLEDGE GRAPH FACTS:\n" + "\n".join(
+                    f"  - {f.subject} {f.predicate} {f.object}" for f in active_facts
+                )
+
+        if not candidates and not kg_facts_block:
             return [] if return_chunks else ""
 
         # Stage 3: Cross-Encoder Re-ranking + CRAG
@@ -248,7 +396,10 @@ class SaraRAG:
         if return_chunks:
             return candidates
 
-        return self._format_context(candidates)
+        formatted = self._format_context(candidates)
+        if kg_facts_block:
+            formatted = (formatted + "\n" + kg_facts_block).strip()
+        return formatted
 
     # ------------------------------------------------------------------ #
     # CONTEXT FORMATTING                                                   #

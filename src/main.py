@@ -23,9 +23,10 @@ import random
 import threading
 import time
 
-from src.stt.speech_recognizer import SpeechRecognizer
+from src.audio.aec import NeuralAudioFrontend
+from src.stt.streaming_asr import StreamingASR
 from src.llm.sara_brain import SaraBrain
-from src.tts.voice_generator import VoiceGenerator
+from src.tts.streaming_tts import StreamingTTS
 from src.conversation.state_machine import StateManager, ConversationState
 from src.conversation.barge_in import BargeInDetector
 from src.conversation.backchannel import BackchannelClassifier
@@ -67,10 +68,19 @@ class SaraAI:
         print()
         print("✨ Initializing Sara AI...\n")
 
-        # ─── Core components ─────────────────────────────────────────
+        # ─── Core components (Phase 1: Neural Voice Engine) ──────────
+        self.aec = NeuralAudioFrontend()
         self.brain = SaraBrain()
-        self.stt = SpeechRecognizer(model_size="small", device="cpu")
-        self.tts = VoiceGenerator()
+        self.stt = StreamingASR(
+            backend="auto",
+            model_size="small",
+            device="cpu",
+            aec_frontend=self.aec,
+        )
+        self.tts = StreamingTTS(
+            backend="auto",
+            aec_frontend=self.aec,
+        )
 
         # ─── Conversation management ─────────────────────────────────
         self.state = StateManager()
@@ -122,19 +132,26 @@ class SaraAI:
         self.state.transition(ConversationState.PROCESSING)
 
         try:
+            t_start = time.perf_counter()
+
             # Play a thinking sound to eliminate dead silence
             self.tts.play_thinking_sound()
 
-            # Index user message into RAG memory
+            # Queue user message into RAG memory asynchronously (non-blocking)
             self.brain.rag.remember(
                 speaker="user",
                 text=transcription,
                 emotional_state=emotional_state,
+                async_mode=True,
             )
 
             # Transition to SPEAKING
             self.state.transition(ConversationState.SPEAKING)
             self.barge_in.on_tts_start()
+
+            t_llm_start = time.perf_counter()
+            pre_llm_ms = (t_llm_start - t_start) * 1000
+            print(f"   ⏱️ Pre-LLM overhead: {pre_llm_ms:.1f}ms")
 
             # Stream LLM tokens → speak each sentence chunk as it arrives
             chunks = self.brain.generate_response_streaming(
@@ -157,12 +174,13 @@ class SaraAI:
                 print(f"💬 Sara: {result['full_text']}")
                 self.state.clear_interruption_context()
 
-            # Index Sara's response into RAG memory
+            # Queue Sara's response into RAG memory asynchronously
             if full_response.strip():
                 self.brain.rag.remember(
                     speaker="sara",
                     text=full_response.strip(),
                     emotional_state=emotional_state,
+                    async_mode=True,
                 )
 
         except Exception as e:
@@ -278,8 +296,9 @@ class SaraAI:
         # Save conversation to markdown
         self.brain.memory.save_session_to_markdown()
 
-        # Flush RAG session — creates long-term session summary
+        # Flush RAG session — waits for async queue and creates session summary
         self.brain.rag.flush_session()
+        self.brain.rag.shutdown()
 
         print("\n💙 Sara: Until next time, Sir. Take care.")
         print("\n✓ Session saved to conversations/\n")

@@ -77,13 +77,16 @@ class MemoryIndexer:
             "source_turn_id": base_id,
         }
 
-        # 1. Contextual chunks (Anthropic's Contextual Retrieval)
-        # — prepend context prefix to each verbatim chunk
-        text_splits = self._split_text(turn.text)
-        context_prefix = self._generate_context_prefix(
+        # 1. Single-pass LLM call: context prefix + facts/entities/summary
+        #    (cuts indexing LLM calls from 2 to 1 per turn)
+        intelligence = self._extract_turn_intelligence(
             turn.text, turn.speaker, recent_context
         )
+        context_prefix = intelligence.get("context_prefix", "")
+        if not context_prefix:
+            context_prefix = f"[{turn.speaker} speaking]"
 
+        text_splits = self._split_text(turn.text)
         for i, text_chunk in enumerate(text_splits):
             # Prepend context to the chunk for richer embeddings
             contextualized = f"{context_prefix}\n{text_chunk}" if context_prefix else text_chunk
@@ -100,12 +103,10 @@ class MemoryIndexer:
                 }
             )
 
-        # 2. Extract facts and entities via Groq
-        extracted = self._extract_metadata(turn.text, turn.speaker)
-
-        if extracted.get("facts"):
+        # 2. Store extracted facts and summary
+        if intelligence.get("facts"):
             facts_text = (
-                f"Facts from {turn.speaker}: " + " | ".join(extracted["facts"])
+                f"Facts from {turn.speaker}: " + " | ".join(intelligence["facts"])
             )
             chunks.append(
                 {
@@ -115,21 +116,21 @@ class MemoryIndexer:
                         **base_meta,
                         "chunk_type": "facts",
                         "entities": json.dumps(
-                            extracted.get("entities", [])
+                            intelligence.get("entities", [])
                         ),
                     },
                 }
             )
 
-        if extracted.get("summary"):
+        if intelligence.get("summary"):
             chunks.append(
                 {
                     "id": f"{base_id}_summary",
-                    "text": extracted["summary"],
+                    "text": intelligence["summary"],
                     "metadata": {
                         **base_meta,
                         "chunk_type": "summary",
-                        "emotion_detected": extracted.get(
+                        "emotion_detected": intelligence.get(
                             "emotion_detected", "neutral"
                         ),
                     },
@@ -172,6 +173,77 @@ class MemoryIndexer:
                 )
 
         return all_chunks
+
+    # ------------------------------------------------------------------ #
+    # SINGLE-PASS INTELLIGENCE EXTRACTION (Context + Metadata)           #
+    # ------------------------------------------------------------------ #
+
+    def _extract_turn_intelligence(
+        self, text: str, speaker: str, recent_context: str
+    ) -> Dict[str, Any]:
+        """
+        Single-pass LLM extraction combining Anthropic-style contextual prefix
+        generation and structured metadata extraction (facts, entities, summary).
+        Reduces indexing API calls per turn from 2 to 1.
+        """
+        ctx_block = (
+            recent_context.strip()
+            if recent_context.strip()
+            else "(Start of conversation)"
+        )
+        prompt = f"""Analyze this conversation turn from "{speaker}" in context.
+
+Recent conversation:
+{ctx_block}
+
+Current turn from {speaker}: "{text[:500]}"
+
+Return ONLY valid JSON with:
+1. "context_prefix": A concise 1-2 sentence prefix in square brackets situating this turn (who is speaking, topic, emotional context).
+2. "facts": List of short factual statements revealed (empty list if none).
+3. "entities": List of named entities (people, places, things).
+4. "summary": One-sentence summary of this turn.
+5. "emotion_detected": Primary emotion detected.
+
+{{
+  "context_prefix": "[...]",
+  "facts": ["fact1"],
+  "entities": ["entity1"],
+  "summary": "one sentence summary",
+  "emotion_detected": "neutral"
+}}"""
+
+        try:
+            response = self.client.chat.completions.create(
+                model=self.model,
+                messages=[{"role": "user", "content": prompt}],
+                max_tokens=300,
+                temperature=0.1,
+            )
+            raw = response.choices[0].message.content.strip()
+            match = re.search(r"\{.*\}", raw, re.DOTALL)
+            if match:
+                data = json.loads(match.group())
+                prefix = str(data.get("context_prefix", "")).strip()
+                if prefix:
+                    if not prefix.startswith("["):
+                        prefix = f"[{prefix}"
+                    if not prefix.endswith("]"):
+                        prefix = f"{prefix}]"
+                    data["context_prefix"] = prefix
+                else:
+                    data["context_prefix"] = f"[{speaker} speaking]"
+                return data
+        except Exception as e:
+            print(f"[Indexer] Single-pass extraction failed: {e}")
+
+        return {
+            "context_prefix": f"[{speaker} speaking]",
+            "facts": [],
+            "entities": [],
+            "summary": "",
+            "emotion_detected": "neutral",
+        }
 
     # ------------------------------------------------------------------ #
     # CONTEXTUAL RETRIEVAL (Anthropic technique)                           #

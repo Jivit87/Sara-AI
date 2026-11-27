@@ -12,6 +12,7 @@ Pipeline:
 """
 
 import math
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
@@ -72,10 +73,34 @@ class HybridRetriever:
             metadata={"hnsw:space": "cosine"},
         )
 
-        # --- Sparse retrieval: in-memory BM25 ---
+        # --- Sparse retrieval: in-memory BM25 (thread-safe + lazy rebuild) ---
+        self._bm25_lock = threading.RLock()
         self._bm25: Optional[BM25Okapi] = None
         self._bm25_docs: List[Dict] = []
-        self._rebuild_bm25()
+        self._bm25_dirty: bool = False
+        self._load_existing_docs_into_bm25()
+
+    def _load_existing_docs_into_bm25(self) -> None:
+        """Hydrate BM25 from persisted ChromaDB collection on startup."""
+        try:
+            count = self.collection.count()
+            if count == 0:
+                return
+            existing = self.collection.get(include=["documents", "metadatas"])
+            with self._bm25_lock:
+                self._bm25_docs = [
+                    {
+                        "id": existing["ids"][i],
+                        "text": existing["documents"][i],
+                        "metadata": existing["metadatas"][i] or {},
+                    }
+                    for i in range(len(existing["ids"]))
+                    if existing["documents"][i] is not None
+                ]
+                self._bm25_dirty = bool(self._bm25_docs)
+                self._ensure_bm25_fresh()
+        except Exception as e:
+            print(f"[Retriever] BM25 startup hydration skipped: {e}")
 
     # ------------------------------------------------------------------ #
     # INDEXING                                                             #
@@ -87,44 +112,56 @@ class HybridRetriever:
         text: str,
         metadata: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Add a single memory chunk to both indexes."""
+        """Add a single memory chunk to both indexes (deferred BM25 rebuild)."""
         meta = metadata or {}
         meta.setdefault("timestamp", time.time())
         meta.setdefault("source", "conversation")
 
         self.collection.upsert(ids=[chunk_id], documents=[text], metadatas=[meta])
-        self._bm25_docs.append({"id": chunk_id, "text": text, "metadata": meta})
-        self._rebuild_bm25()
+        with self._bm25_lock:
+            self._bm25_docs.append({"id": chunk_id, "text": text, "metadata": meta})
+            self._bm25_dirty = True
 
     def add_memories_batch(self, chunks: List[Dict]) -> None:
         """
-        Batch add for efficiency.
+        Batch add for efficiency (deferred BM25 rebuild).
         Each chunk: {"id": str, "text": str, "metadata": dict}
         """
         if not chunks:
             return
 
         ids, texts, metas = [], [], []
+        new_bm25_docs = []
         for c in chunks:
             meta = c.get("metadata", {})
             meta.setdefault("timestamp", time.time())
             ids.append(c["id"])
             texts.append(c["text"])
             metas.append(meta)
-            self._bm25_docs.append(
+            new_bm25_docs.append(
                 {"id": c["id"], "text": c["text"], "metadata": meta}
             )
 
         self.collection.upsert(ids=ids, documents=texts, metadatas=metas)
-        self._rebuild_bm25()
+        with self._bm25_lock:
+            self._bm25_docs.extend(new_bm25_docs)
+            self._bm25_dirty = True
+
+    def _ensure_bm25_fresh(self) -> None:
+        """Rebuild BM25 only when dirty (amortizes O(N) tokenization)."""
+        with self._bm25_lock:
+            if self._bm25_dirty:
+                self._rebuild_bm25()
+                self._bm25_dirty = False
 
     def _rebuild_bm25(self) -> None:
         """Rebuild BM25 index from stored docs."""
-        if not self._bm25_docs:
-            self._bm25 = None
-            return
-        tokenized = [self._tokenize(d["text"]) for d in self._bm25_docs]
-        self._bm25 = BM25Okapi(tokenized)
+        with self._bm25_lock:
+            if not self._bm25_docs:
+                self._bm25 = None
+                return
+            tokenized = [self._tokenize(d["text"]) for d in self._bm25_docs]
+            self._bm25 = BM25Okapi(tokenized)
 
     @staticmethod
     def _tokenize(text: str) -> List[str]:
@@ -212,15 +249,17 @@ class HybridRetriever:
             return []
 
     def _sparse_search(self, query: str) -> List[Tuple[str, float]]:
-        """BM25 sparse retrieval."""
-        if self._bm25 is None or not self._bm25_docs:
-            return []
-        tokenized_query = self._tokenize(query)
-        scores = self._bm25.get_scores(tokenized_query)
-        doc_scores = [
-            (self._bm25_docs[i]["id"], float(scores[i]))
-            for i in range(len(self._bm25_docs))
-        ]
+        """BM25 sparse retrieval (thread-safe with lazy index rebuild)."""
+        with self._bm25_lock:
+            self._ensure_bm25_fresh()
+            if self._bm25 is None or not self._bm25_docs:
+                return []
+            tokenized_query = self._tokenize(query)
+            scores = self._bm25.get_scores(tokenized_query)
+            doc_scores = [
+                (self._bm25_docs[i]["id"], float(scores[i]))
+                for i in range(len(self._bm25_docs))
+            ]
         doc_scores.sort(key=lambda x: x[1], reverse=True)
         return doc_scores[: self.top_k_sparse]
 
