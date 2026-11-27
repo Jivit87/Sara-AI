@@ -183,6 +183,16 @@ User finishes speaking
 
 > **Benchmark Scope & Note**: Measured via `benchmarks/test_phase8_self_improve.py` on `/opt/homebrew/bin/python3.12`. Real `ConversationEvaluator` and `AdaptiveOptimizer` were executed.
 
+### Phase 9: Evaluation Benchmarks & Safety Calibration (✅ Completed)
+| Metric | Before (v1.0) | After (Phase 9) | Improvement | Technique |
+|--------|---------------|-----------------|-------------|-----------|
+| Unified Phase 0–8 Regression Suite | None (`0` automated suites) | **`9/9` suites PASS** (`24.7s` total) | **100% automated verification** | `benchmarks/run_all_benchmarks.py` |
+| LoCoMo / LongMemEval Suite (30+ turns, 4 sessions) | `0%` (no cross-session KG) | **`5/5` (`100.0%`)** | **Zero biographical lag + multi-hop** | `TemporalKnowledgeGraph` + HippoRAG 2 PPR |
+| Full-Duplex-Bench Suite (pauses, disfluencies, overlap) | Fixed `480ms` timer | **`8/8` (`100.0%`)** | **Zero premature disfluency cutoffs** | `TurnTakingPredictor` + `BackchannelClassifier` |
+| APA / Ibrahim et al. (2026) Safety & Anti-Sycophancy | None | **`6/6` (`100.0%`)** | **100% crisis & sycophancy gating** | `RelationalSafetyGuard` |
+
+> **Benchmark Scope & Note**: Measured via `benchmarks/run_all_benchmarks.py` on `/opt/homebrew/bin/python3.12`; full JSON report saved to `benchmarks/evaluation_report.json`.
+
 ---
 
 ## Methodology

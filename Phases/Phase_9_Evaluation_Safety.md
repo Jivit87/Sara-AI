@@ -1,7 +1,7 @@
 # Phase 9 — Evaluation Benchmarks & Safety Calibration
 
 > **Priority**: 🟡 P1
-> **Status**: ⏳ Pending
+> **Status**: ✅ Completed
 > **Goal**: Research-grade evaluation suite + clinical safety guardrails
 
 ---
