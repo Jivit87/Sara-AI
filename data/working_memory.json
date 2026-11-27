@@ -1,4 +1,21 @@
 {
+  "user_profile": {
+    "name": null,
+    "location": null,
+    "occupation": null,
+    "preferences": []
+  },
+  "emotional_state": {
+    "mood": "neutral",
+    "intensity": 0.55,
+    "last_shift_ts": null
+  },
+  "active_topics": [],
+  "relationship": {
+    "trust_level": 0.5,
+    "rapport_phase": "building"
+  },
+  "updated_at": 1795807455.80287,
   "recent_entities": {},
   "current_topic": null,
   "open_questions": [],

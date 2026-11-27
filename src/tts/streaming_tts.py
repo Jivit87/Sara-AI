@@ -166,7 +166,14 @@ class StreamingTTS:
             samples, sr = self._kokoro.create(
                 text, voice=self.voice, speed=1.0, lang="en-us"
             )
-            return np.asarray(samples, dtype=np.float32), int(sr)
+            arr = np.asarray(samples, dtype=np.float32)
+            # Apply 10ms edge fade to prevent inter-clause DC click spikes
+            fade = min(int(int(sr) * 0.010), len(arr) // 4)
+            if fade > 1:
+                ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+                arr[:fade] *= ramp
+                arr[-fade:] *= ramp[::-1]
+            return arr, int(sr)
 
         # Edge-TTS fallback
         import asyncio

@@ -72,15 +72,15 @@ class BargeInDetector:
             return False
 
         # Condition 2 & 3: Energy + VAD with 6-frame (~192ms) consonant/pause tolerance.
-        # When speakers are actively emitting audio without neural DTLN-aec, raise
-        # the required mic energy dynamically above speaker-to-mic physical echo level.
+        # When WebRTC AEC3 or DTLN-aec is active, speaker echo is already cancelled
+        # (~0.002-0.013 RMS, VAD <= 0.36), so normal user speech (~0.018+ RMS) can interrupt cleanly.
+        # Only raise the threshold dynamically when falling back to unaligned NLMS.
         eff_thresh = self.energy_threshold
         eff_vad_thresh = self.vad_threshold
-        if self.aec_frontend is not None and self.aec_frontend.backend != "dtln_aec":
+        backend = getattr(self.aec_frontend, "backend", "nlms") if self.aec_frontend is not None else "nlms"
+        if self.aec_frontend is not None and backend not in ("dtln_aec", "webrtc_aec3"):
             spk_rms = getattr(self.aec_frontend, "current_speaker_rms", 0.0)
             if spk_rms > 0.005:
-                # Echo level at mic is ~30-50% of speaker output.
-                # User barge-in speech over active speakers is louder (RMS > 0.07-0.20).
                 eff_thresh = max(self.energy_threshold, min(0.070, spk_rms * 0.75))
                 eff_vad_thresh = max(self.vad_threshold, 0.72)
 

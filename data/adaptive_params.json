@@ -1,6 +1,6 @@
 {
   "max_tokens": 154,
   "temperature": 0.85,
-  "question_probability": 0.261,
-  "updates": 41
+  "question_probability": 0.222,
+  "updates": 44
 }

@@ -212,7 +212,8 @@ class StreamingASR:
             and self.state_manager.is_speaking
             and self.barge_in_detector
         ):
-            if prob > 0.5 and chunk_rms >= self.barge_in_detector.energy_threshold:
+            cap_thresh = min(0.015, self.barge_in_detector.energy_threshold)
+            if prob > 0.45 and chunk_rms >= cap_thresh:
                 self._barge_in_audio_buffer.extend(audio_chunk.tobytes())
             elif prob <= 0.3:
                 self._barge_in_audio_buffer = bytearray()
