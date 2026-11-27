@@ -43,7 +43,7 @@ class MemoryConsolidator:
         knowledge_graph: "TemporalKnowledgeGraph",
         working_memory: Optional[WorkingMemory] = None,
         groq_client: Any = None,
-        model: str = "llama-3.3-70b-versatile",
+        model: str = "qwen/qwen3.8-27b",
     ):
         self.kg = knowledge_graph
         self.working_memory = working_memory
@@ -99,16 +99,16 @@ Conversation:
         """Lightweight offline fallback when no LLM API is available."""
         triples: List[Dict[str, str]] = []
         patterns = [
-            (r"\bmy name is ([A-Z][a-z]+)", "User", "name"),
-            (r"\bi live in ([A-Z][A-Za-z ]+?)(?:[.,!?]|$)", "User", "lives_in"),
-            (r"\bi moved to ([A-Z][A-Za-z ]+?)(?:[.,!?]|$)", "User", "lives_in"),
-            (r"\bi work at ([A-Z][A-Za-z0-9 &]+?)(?:[.,!?]|$)", "User", "works_at"),
-            (r"\bi joined ([A-Z][A-Za-z0-9 &]+?)(?:[.,!?]|$)", "User", "works_at"),
-            (r"\bmy dog(?:'s name is| named) ([A-Z][a-z]+)", "User", "has_pet"),
-            (r"\bmy sister ([A-Z][a-z]+)", "User", "has_sister"),
+            (r"\b[Mm]y name is ([A-Z][a-z]+)", "User", "name"),
+            (r"\b[Ii] live in ([A-Z][A-Za-z ]+?)(?:[.,!?]|$)", "User", "lives_in"),
+            (r"\b[Ii] moved to ([A-Z][A-Za-z ]+?)(?:[.,!?]|$)", "User", "lives_in"),
+            (r"\b[Ii] work at ([A-Z][A-Za-z0-9 &]+?)(?:[.,!?]|$)", "User", "works_at"),
+            (r"\b[Ii] joined ([A-Z][A-Za-z0-9 &]+?)(?:[.,!?]|$)", "User", "works_at"),
+            (r"\b[Mm]y dog(?:'s name is| named) ([A-Z][a-z]+)", "User", "has_pet"),
+            (r"\b[Mm]y sister ([A-Z][a-z]+)", "User", "has_sister"),
         ]
         for pat, subj, pred in patterns:
-            for match in re.finditer(pat, text, flags=re.IGNORECASE):
+            for match in re.finditer(pat, text):
                 obj = match.group(1).strip()
                 if obj:
                     triples.append({"subject": subj, "predicate": pred, "object": obj})

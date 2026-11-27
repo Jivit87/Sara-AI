@@ -59,7 +59,10 @@ class UserModel:
             n = self.profile["interaction_count"]
 
             # Implicit verbosity adaptation
-            if any(p in low for p in ("be brief", "short answer", "shorter", "tldr", "quick answer")):
+            if any(p in low for p in (
+                "be brief", "short answer", "shorter", "tldr", "quick answer",
+                "super short", "keep it short", "one sentence", "briefly", "concise",
+            )):
                 self.profile["verbosity"] = "terse"
             elif any(p in low for p in ("explain in detail", "tell me everything", "elaborate")):
                 self.profile["verbosity"] = "verbose"

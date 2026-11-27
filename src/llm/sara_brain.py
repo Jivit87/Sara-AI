@@ -35,7 +35,8 @@ load_dotenv()
 
 
 class SaraBrain:
-    def __init__(self, model="llama-3.3-70b-versatile"):
+    def __init__(self, model=None):
+        model = model or os.getenv("SARA_LLM_MODEL", "qwen/qwen3.8-27b")
         self.client = Groq(api_key=os.getenv("GROQ_API_KEY"))
         self.model = model
         self.memory = ConversationMemory()
@@ -78,9 +79,9 @@ class SaraBrain:
             "last_emotion_noticed": None,
             "silence_count": 0,
         }
-        # Multi-turn sliding window (last 6 exchanges = 12 messages)
+        # Multi-turn sliding window (last 4 exchanges = 8 messages to save tokens)
         self.chat_history: list[Dict[str, str]] = []
-        self.max_history_messages = 12
+        self.max_history_messages = 8
 
         print(f"🧠 Sara's brain initialized with {model}")
 
@@ -453,11 +454,11 @@ Be real. Be present. Be human in the ways that matter. Care genuinely, respond n
         temperature = self._adjust_temperature_based_on_context(user_state)
 
         if user_state["seems_distressed"] or user_state["is_silent"]:
-            max_tokens = 100
+            max_tokens = 120
         elif user_state["is_opening_up"]:
-            max_tokens = 200
+            max_tokens = 220
         else:
-            max_tokens = 150
+            max_tokens = 180
 
         if emotion_profile:
             temperature = float(emotion_profile.get("llm_temperature", temperature))
@@ -485,16 +486,30 @@ Be real. Be present. Be human in the ways that matter. Care genuinely, respond n
                 *self.chat_history[-self.max_history_messages :],
                 {"role": "user", "content": user_input},
             ]
-            stream = self.client.chat.completions.create(
-                model=self.model,
-                messages=messages,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                top_p=0.9,
-                frequency_penalty=0.3,
-                presence_penalty=0.2,
-                stream=True,
-            )
+            stream = None
+            candidate_models = [self.model, "openai/gpt-oss-20b", "openai/gpt-oss-120b"]
+            last_err = None
+            for m_name in dict.fromkeys(candidate_models):
+                try:
+                    req_max = max(max_tokens, 350) if "gpt-oss" in m_name else max_tokens
+                    stream = self.client.chat.completions.create(
+                        model=m_name,
+                        messages=messages,
+                        temperature=temperature,
+                        max_tokens=req_max,
+                        top_p=0.9,
+                        frequency_penalty=0.3,
+                        presence_penalty=0.2,
+                        stream=True,
+                    )
+                    break
+                except Exception as api_err:
+                    last_err = api_err
+                    if "rate_limit" in str(api_err).lower() or "429" in str(api_err):
+                        continue
+                    raise
+            if stream is None and last_err is not None:
+                raise last_err
 
             def _token_iter():
                 for chunk in stream:
@@ -524,6 +539,10 @@ Be real. Be present. Be human in the ways that matter. Care genuinely, respond n
                     yield text_buffer
 
             full_response_final = "".join(full_response_parts)
+            if not full_response_final.strip():
+                fallback_empty = "I'm right here with you. Tell me a bit more?"
+                yield fallback_empty
+                full_response_final = fallback_empty
 
         except Exception as e:
             print(f"❌ Groq streaming error: {e}")

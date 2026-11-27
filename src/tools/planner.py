@@ -21,7 +21,7 @@ class AgenticPlanner:
         self,
         registry: ToolRegistry,
         groq_client: Any = None,
-        model: str = "llama-3.3-70b-versatile",
+        model: str = "qwen/qwen3.8-27b",
     ):
         self.registry = registry
         self.groq = groq_client

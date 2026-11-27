@@ -42,10 +42,10 @@ class QueryProcessor:
     """
 
     def __init__(
-        self, groq_client: Groq, model: str = "llama-3.3-70b-versatile"
+        self, groq_client: Groq, model: Optional[str] = None
     ):
         self.client = groq_client
-        self.model = model
+        self.model = model or "qwen/qwen3.8-27b"
 
     # ------------------------------------------------------------------ #
     # ADAPTIVE RETRIEVAL GATING                                            #

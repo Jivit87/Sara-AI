@@ -11,6 +11,7 @@ The contextual prefix (50-100 tokens prepended to each chunk) reduces
 retrieval failures by up to 67% compared to raw chunking. (Anthropic, Sep 2024)
 """
 
+import os
 import json
 import re
 import time
@@ -50,9 +51,9 @@ class MemoryIndexer:
     CHUNK_SIZE = 400  # chars
     CHUNK_OVERLAP = 80  # chars overlap between splits
 
-    def __init__(self, groq_client: Groq, model: str = "llama-3.3-70b-versatile"):
+    def __init__(self, groq_client: Groq, model: Optional[str] = None):
         self.client = groq_client
-        self.model = model
+        self.model = model or os.getenv("SARA_INDEXER_MODEL", os.getenv("SARA_LLM_MODEL", "qwen/qwen3.8-27b"))
 
     def index_turn(
         self, turn: ConversationTurn, recent_context: str = ""

@@ -70,6 +70,76 @@
       "timestamp": 1795796445.602695,
       "emotional_state": "happy",
       "entities": []
+    },
+    "1232dbaf_0": {
+      "episode_id": "1232dbaf_0",
+      "text": "Turn 0: My dog Luna loves the park.",
+      "timestamp": 1795797880.3465679,
+      "emotional_state": "happy",
+      "entities": []
+    },
+    "1232dbaf_1": {
+      "episode_id": "1232dbaf_1",
+      "text": "Turn 1: My dog Luna loves the park.",
+      "timestamp": 1795797880.3465862,
+      "emotional_state": "happy",
+      "entities": []
+    },
+    "1232dbaf_2": {
+      "episode_id": "1232dbaf_2",
+      "text": "Turn 2: My dog Luna loves the park.",
+      "timestamp": 1795797880.346592,
+      "emotional_state": "happy",
+      "entities": []
+    },
+    "1232dbaf_3": {
+      "episode_id": "1232dbaf_3",
+      "text": "Turn 3: My dog Luna loves the park.",
+      "timestamp": 1795797880.346596,
+      "emotional_state": "happy",
+      "entities": []
+    },
+    "1232dbaf_4": {
+      "episode_id": "1232dbaf_4",
+      "text": "Turn 4: My dog Luna loves the park.",
+      "timestamp": 1795797880.3465989,
+      "emotional_state": "happy",
+      "entities": []
+    },
+    "1232dbaf_5": {
+      "episode_id": "1232dbaf_5",
+      "text": "Turn 5: My dog Luna loves the park.",
+      "timestamp": 1795797880.346606,
+      "emotional_state": "happy",
+      "entities": []
+    },
+    "1232dbaf_6": {
+      "episode_id": "1232dbaf_6",
+      "text": "Turn 6: My dog Luna loves the park.",
+      "timestamp": 1795797880.3466098,
+      "emotional_state": "happy",
+      "entities": []
+    },
+    "1232dbaf_7": {
+      "episode_id": "1232dbaf_7",
+      "text": "Turn 7: My dog Luna loves the park.",
+      "timestamp": 1795797880.346615,
+      "emotional_state": "happy",
+      "entities": []
+    },
+    "1232dbaf_8": {
+      "episode_id": "1232dbaf_8",
+      "text": "Turn 8: My dog Luna loves the park.",
+      "timestamp": 1795797880.3466182,
+      "emotional_state": "happy",
+      "entities": []
+    },
+    "1232dbaf_9": {
+      "episode_id": "1232dbaf_9",
+      "text": "Turn 9: My dog Luna loves the park.",
+      "timestamp": 1795797880.346621,
+      "emotional_state": "happy",
+      "entities": []
     }
   }
 }

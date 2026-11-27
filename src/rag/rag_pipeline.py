@@ -244,15 +244,20 @@ class SaraRAG:
             print(
                 f"[RAG] Flushing session ({len(turns_snapshot)} turns)..."
             )
-            session_chunks = self.indexer.index_session(turns_snapshot)
-            # Only add the session summary (avoid re-indexing individual turns)
-            summary_chunks = [
-                c
-                for c in session_chunks
-                if c["metadata"].get("chunk_type") == "session_summary"
-            ]
-            if summary_chunks:
-                self.retriever.add_memories_batch(summary_chunks)
+            # Only generate the session-level summary (turns were already indexed)
+            session_summary = self.indexer._summarize_session(turns_snapshot)
+            if session_summary:
+                summary_chunk = {
+                    "id": f"session_{self.session_id}_summary",
+                    "text": session_summary,
+                    "metadata": {
+                        "chunk_type": "session_summary",
+                        "session_id": self.session_id,
+                        "timestamp": turns_snapshot[-1].timestamp,
+                        "turn_count": len(turns_snapshot),
+                    },
+                }
+                self.retriever.add_memories_batch([summary_chunk])
                 print("[RAG] ✓ Session summary indexed")
 
         # Sleep-time consolidation: Episodic -> Bi-Temporal Semantic KG
