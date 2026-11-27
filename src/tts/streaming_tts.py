@@ -49,6 +49,7 @@ def iter_prosodic_clauses(
       - Buffer reaches `soft_max_words` without punctuation (prevents long stalls)
     """
     buf = ""
+    first_chunk = True
     for token in token_stream:
         if token is None:
             continue
@@ -59,16 +60,20 @@ def iter_prosodic_clauses(
 
         words = stripped.split()
         last_char = stripped[-1]
+        clause_req = 3 if first_chunk else min_clause_words
 
         if last_char in SENTENCE_ENDINGS and len(words) >= min_sentence_words:
             yield buf.strip()
             buf = ""
-        elif last_char in CLAUSE_BREAKS and len(words) >= min_clause_words:
+            first_chunk = False
+        elif last_char in CLAUSE_BREAKS and len(words) >= clause_req:
             yield buf.strip()
             buf = ""
+            first_chunk = False
         elif len(words) >= soft_max_words and token.endswith(" "):
             yield buf.strip()
             buf = ""
+            first_chunk = False
 
     if buf.strip():
         yield buf.strip()
@@ -123,10 +128,13 @@ class StreamingTTS:
             from mlx_audio.tts.utils import load_model  # type: ignore
 
             self._mlx_model = load_model("mlx-community/Kokoro-82M-bf16")
+            # Warmup Metal shaders & G2P pipeline so Turn 1 has zero cold compile lag
+            list(self._mlx_model.generate(text="Ready.", voice=self.voice))
             self.backend_name = "mlx_audio"
             print("🔊 StreamingTTS loaded mlx-audio (Kokoro-82M MLX)")
             return True
         except Exception:
+            self._mlx_model = None
             return False
 
     def _try_load_kokoro(self) -> bool:
@@ -159,8 +167,13 @@ class StreamingTTS:
 
         if self.backend_name == "mlx_audio" and self._mlx_model is not None:
             results = list(self._mlx_model.generate(text=text, voice=self.voice))
-            audio = np.concatenate([np.asarray(r.audio, dtype=np.float32) for r in results])
-            return audio, 24000
+            arr = np.concatenate([np.asarray(r.audio, dtype=np.float32) for r in results])
+            fade = min(int(24000 * 0.010), len(arr) // 4)
+            if fade > 1:
+                ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+                arr[:fade] *= ramp
+                arr[-fade:] *= ramp[::-1]
+            return arr, 24000
 
         if self.backend_name == "kokoro_onnx" and self._kokoro is not None:
             samples, sr = self._kokoro.create(
@@ -298,6 +311,11 @@ class StreamingTTS:
                         mono = np.asarray(samples, dtype=np.float32).reshape(-1, 1)
                         for pos in range(0, len(mono), block):
                             if self.cancel_event and self.cancel_event.is_set():
+                                fade_len = min(int(sr * 0.012), len(mono) - pos)
+                                if fade_len > 1:
+                                    tail = mono[pos : pos + fade_len].copy()
+                                    tail[:, 0] *= np.linspace(1.0, 0.0, fade_len, dtype=np.float32)
+                                    out_stream.write(tail)
                                 out_stream.abort()
                                 interrupted = True
                                 break
