@@ -91,9 +91,11 @@ class SaraAI:
         self.duplex = FullDuplexEngine()
         self.turn_predictor = TurnTakingPredictor()
         has_strong_aec = getattr(self.aec, "backend", "nlms") in ("dtln_aec", "webrtc_aec3")
+        vad_thresh = 0.55 if getattr(self.stt.vad, "backend", "silero") == "ten_vad" else 0.70
         self.barge_in = BargeInDetector(
             grace_period_ms=250 if has_strong_aec else 500,
             energy_threshold=0.015 if has_strong_aec else 0.040,
+            vad_threshold=vad_thresh,
             min_speech_duration_ms=192 if has_strong_aec else 280,
             aec_frontend=self.aec,
         )

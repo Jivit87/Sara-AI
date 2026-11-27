@@ -254,13 +254,15 @@ class StreamingASR:
                 self.audio_buffer.extend(audio_chunk.tobytes())
                 silence_ms = self.silence_after_speech_chunks * (self.chunk_size / self.sample_rate) * 1000.0
                 should_end = self.silence_after_speech_chunks >= self.silence_required
-                if self.turn_predictor is not None:
-                    tail_bytes = bytes(self.audio_buffer[-self.sample_rate * 2 :])
+                if self.turn_predictor is not None and self.silence_after_speech_chunks >= 5:
+                    tail_bytes = bytes(self.audio_buffer[-self.sample_rate * 4 * 4 :])
                     tail_arr = np.frombuffer(tail_bytes, dtype=np.float32) if tail_bytes else None
                     pred = self.turn_predictor.predict_end_of_turn(
                         self._latest_partial_text, silence_ms, audio_tail=tail_arr
                     )
                     should_end = pred.action.value == "yield"
+                elif self.turn_predictor is not None:
+                    should_end = False
 
                 if should_end:
                     audio_duration = time.time() - self._speech_start_time

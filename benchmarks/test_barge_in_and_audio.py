@@ -239,7 +239,8 @@ def test_streaming_asr_barge_in_capture():
     fired = {"barge": False}
     asr.on_barge_in = lambda: fired.__setitem__("barge", True)
 
-    loud_speech = (0.15 * np.ones((512, 1), dtype=np.float32))
+    t = np.linspace(0, 512 / 16000.0, 512, endpoint=False, dtype=np.float32)
+    loud_speech = (0.25 * np.sin(2 * np.pi * 220 * t) + 0.12 * np.sin(2 * np.pi * 440 * t)).reshape(-1, 1)
     for _ in range(6):  # ~192ms > 100ms sustain
         asr.audio_callback(loud_speech, 512, None, None)
         time.sleep(0.025)

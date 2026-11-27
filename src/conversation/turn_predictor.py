@@ -62,6 +62,51 @@ class TurnTakingPredictor:
         self.default_eou_ms = default_eou_ms
         self.hesitation_eou_ms = hesitation_eou_ms
         self.sample_rate = sample_rate
+        self._st_sess = None
+        self._st_fe = None
+        self._try_load_smart_turn()
+
+    def _try_load_smart_turn(self) -> None:
+        """Load Pipecat Smart Turn v3.2 (8.7MB ONNX) if cached locally."""
+        try:
+            import os
+            import onnxruntime as ort
+            from huggingface_hub import hf_hub_download
+            from transformers import WhisperFeatureExtractor
+
+            st_path = hf_hub_download(
+                "pipecat-ai/smart-turn-v3",
+                "smart-turn-v3.2-cpu.onnx",
+                local_files_only=True,
+            )
+            if os.path.exists(st_path):
+                self._st_sess = ort.InferenceSession(st_path, providers=["CPUExecutionProvider"])
+                self._st_fe = WhisperFeatureExtractor(chunk_length=8)
+        except Exception:
+            self._st_sess = None
+            self._st_fe = None
+
+    def smart_turn_score(self, audio_tail: Optional[np.ndarray]) -> Optional[float]:
+        """Run Pipecat Smart Turn v3.2 ONNX (~18ms) on real audio tail (>=0.5s)."""
+        if self._st_sess is None or self._st_fe is None:
+            return None
+        if audio_tail is None or len(audio_tail) < int(0.5 * self.sample_rate):
+            return None
+        try:
+            arr = np.asarray(audio_tail, dtype=np.float32).reshape(-1)[-self.sample_rate * 8 :]
+            feats = self._st_fe(
+                arr,
+                sampling_rate=self.sample_rate,
+                return_tensors="np",
+                padding="max_length",
+                max_length=self.sample_rate * 8,
+                truncation=True,
+                do_normalize=True,
+            )["input_features"].astype(np.float32)
+            logit = float(self._st_sess.run(None, {"input_features": feats})[0][0][0])
+            return float(1.0 / (1.0 + np.exp(-logit)))
+        except Exception:
+            return None
 
     @staticmethod
     def syntactic_completion_score(transcript: str) -> tuple[float, str]:
@@ -125,6 +170,11 @@ class TurnTakingPredictor:
         """Decide whether user has finished their turn (`YIELD`) or is pausing mid-thought (`HOLD`)."""
         syn_score, reason = self.syntactic_completion_score(transcript_so_far)
         aco_score = self.acoustic_finality_score(audio_tail)
+        if silence_ms >= 160.0 and audio_tail is not None and len(audio_tail) >= int(0.5 * self.sample_rate):
+            st_prob = self.smart_turn_score(audio_tail)
+            if st_prob is not None:
+                aco_score = 0.70 * st_prob + 0.30 * aco_score
+                reason = f"{reason}+smart_turn({st_prob:.2f})"
 
         completion = 0.65 * syn_score + 0.35 * aco_score
 

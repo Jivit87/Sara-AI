@@ -1,41 +1,41 @@
 {
-  "total_duration_ms": 20554.4,
+  "total_duration_ms": 21108.1,
   "phase_scripts": {
     "Phase 0 (Async RAG)": {
       "passed": true,
-      "duration_ms": 9005.6
+      "duration_ms": 9006.4
     },
     "Phase 1 (Neural Voice)": {
       "passed": true,
-      "duration_ms": 8402.4
+      "duration_ms": 8471.3
     },
     "Phase 2 (Cognitive Memory)": {
       "passed": true,
-      "duration_ms": 120.9
+      "duration_ms": 199.2
     },
     "Phase 3 (Deep Emotion)": {
       "passed": true,
-      "duration_ms": 164.0
+      "duration_ms": 346.7
     },
     "Phase 4 (Full-Duplex)": {
       "passed": true,
-      "duration_ms": 68.3
+      "duration_ms": 103.0
     },
     "Phase 5 (Agentic Tools)": {
       "passed": true,
-      "duration_ms": 1588.5
+      "duration_ms": 1696.2
     },
     "Phase 6 (Multimodal)": {
       "passed": true,
-      "duration_ms": 1104.2
+      "duration_ms": 1163.9
     },
     "Phase 7 (User Model & ToM)": {
       "passed": true,
-      "duration_ms": 54.9
+      "duration_ms": 72.8
     },
     "Phase 8 (Self-Improvement)": {
       "passed": true,
-      "duration_ms": 42.9
+      "duration_ms": 45.5
     }
   },
   "locomo_longmemeval": {
