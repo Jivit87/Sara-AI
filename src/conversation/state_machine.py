@@ -64,11 +64,14 @@ class StateManager:
             # Handle transition side-effects
             if new_state == ConversationState.INTERRUPTED:
                 self.cancel_event.set()  # Signal TTS to stop
-            elif new_state == ConversationState.SPEAKING:
-                self.cancel_event.clear()  # Reset cancel for new speech
-            elif new_state == ConversationState.LISTENING:
-                self.last_user_interaction = time.time()
-            elif new_state == ConversationState.IDLE:
+            elif new_state in (
+                ConversationState.SPEAKING,
+                ConversationState.PROCESSING,
+                ConversationState.IDLE,
+            ):
+                self.cancel_event.clear()  # Reset cancel for new speech / processing / idle state
+
+            if new_state in (ConversationState.LISTENING, ConversationState.IDLE):
                 self.last_user_interaction = time.time()
 
             # Fire callbacks

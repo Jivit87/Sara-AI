@@ -114,8 +114,8 @@ class NeuralSER:
             scores["neutral"] = 1.0
             return scores
 
-        # High jitter / vocal tremor + elevated F0 or fast rate -> anxious/fearful
-        if p.jitter_proxy >= 0.08:
+        # High jitter / vocal tremor (not normal pitch inflection) -> anxious/fearful
+        if p.jitter_proxy >= 0.15:
             scores["fearful"] += 0.42
             scores["sad"] += 0.18
             scores["neutral"] -= 0.20
@@ -129,8 +129,8 @@ class NeuralSER:
                 scores["angry"] += 0.45
             scores["neutral"] -= 0.25
 
-        # Low energy + flat pitch + high pause ratio / slow speech -> sad
-        if p.rms_mean > 0 and p.rms_mean <= 0.035 and (p.pause_ratio >= 0.35 or p.f0_std <= 15.0):
+        # Low energy + flat pitch + high pause ratio -> sad (calibrated for quiet real mics)
+        if p.rms_mean > 0 and p.rms_mean <= 0.015 and p.pause_ratio >= 0.45 and p.f0_std <= 14.0:
             scores["sad"] += 0.48
             scores["neutral"] -= 0.25
 

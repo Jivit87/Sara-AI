@@ -149,6 +149,7 @@ class NeuralAudioFrontend:
         self._dtln_session = None
         self._nlms = NLMSAdaptiveFilter(filter_taps=128, step_size=0.25)
         self._denoiser = None
+        self.current_speaker_rms: float = 0.0
 
         self._try_load_dtln(dtln_model_dir)
         if enable_denoiser:
@@ -181,6 +182,10 @@ class NeuralAudioFrontend:
         arr = np.asarray(samples, dtype=np.float32)
         if arr.ndim > 1:
             arr = arr.mean(axis=1)
+        if len(arr) > 0:
+            rms = float(np.sqrt(np.mean(np.square(arr))))
+            # Smooth envelope of active speaker output
+            self.current_speaker_rms = 0.6 * self.current_speaker_rms + 0.4 * rms
         if sample_rate != self.sample_rate and len(arr) > 0:
             # Fast linear resample to 16 kHz
             target_len = max(1, int(round(len(arr) * self.sample_rate / sample_rate)))

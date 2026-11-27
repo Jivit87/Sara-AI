@@ -126,8 +126,8 @@ class EmotionFusionEngine:
         low = transcript.lower().strip()
         is_defensive_phrase = any(p in low for p in DEFENSIVE_MASKING_PHRASES)
         incongruence = False
-        if (audio_pred.valence <= -0.25 and text_val >= 0.0) or (
-            is_defensive_phrase and (audio_pred.sara_emotion in {"distressed", "anxious", "frustrated"} or prosody.jitter_proxy >= 0.06 or prosody.pause_ratio >= 0.35)
+        if (audio_pred.valence <= -0.45 and text_val >= 0.0) or (
+            is_defensive_phrase and (audio_pred.sara_emotion in {"distressed", "anxious", "frustrated"} or prosody.jitter_proxy >= 0.06 or prosody.pause_ratio >= 0.42)
         ):
             incongruence = True
             if primary == "neutral":

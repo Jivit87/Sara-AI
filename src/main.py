@@ -90,9 +90,15 @@ class SaraAI:
         self.state = StateManager()
         self.duplex = FullDuplexEngine()
         self.turn_predictor = TurnTakingPredictor()
-        self.barge_in = BargeInDetector()
+        self.barge_in = BargeInDetector(
+            grace_period_ms=500,
+            energy_threshold=0.040,
+            min_speech_duration_ms=280,
+            aec_frontend=self.aec,
+        )
         self.backchannel = BackchannelClassifier()
         self.emotion = EmotionFusionEngine()
+        self._turn_lock = threading.Lock()
         self.ambient = AmbientContext()
         self.vision = SaraVision(groq_client=self.brain.client)
 
@@ -118,11 +124,21 @@ class SaraAI:
     # ─── User speech handling ────────────────────────────────────────
 
     def handle_user_speech(self, transcription: str, audio_duration: float = 0):
-        """Called when the user finishes speaking — streaming + thinking sounds."""
-        # Ignore empty/whitespace transcripts or speech while Sara is speaking
+        """Called when the user finishes speaking — streaming + non-blocking."""
+        # Ignore empty/whitespace transcripts
         if not transcription or not transcription.strip():
             return
-        if self.state.is_speaking:
+
+        # Serialize turns; if previous turn is still winding down after an
+        # interruption, wait briefly (up to 0.5s) instead of dropping user speech.
+        if self.state.state == ConversationState.INTERRUPTED:
+            acquired = self._turn_lock.acquire(timeout=0.5)
+        else:
+            acquired = self._turn_lock.acquire(blocking=False)
+        if not acquired:
+            return
+        if self.state.state in (ConversationState.PROCESSING, ConversationState.SPEAKING):
+            self._turn_lock.release()
             return
 
         self.state.touch()
@@ -160,9 +176,6 @@ class SaraAI:
         try:
             t_start = time.perf_counter()
 
-            # Play a thinking sound to eliminate dead silence
-            self.tts.play_thinking_sound()
-
             # Queue user message into RAG memory asynchronously (non-blocking)
             self.brain.rag.remember(
                 speaker="user",
@@ -170,11 +183,6 @@ class SaraAI:
                 emotional_state=emotional_state,
                 async_mode=True,
             )
-
-            # Transition to SPEAKING
-            self.state.transition(ConversationState.SPEAKING)
-            self.duplex.transition(DuplexState.SARA_SOLO)
-            self.barge_in.on_tts_start()
 
             t_llm_start = time.perf_counter()
             pre_llm_ms = (t_llm_start - t_start) * 1000
@@ -186,17 +194,34 @@ class SaraAI:
                 vctx = self.vision.capture_context(source="screen")
                 visual_ctx_str = f"{visual_ctx_str} | Screen ({vctx.active_app}): {vctx.description}"
 
-            # Stream LLM tokens → speak each sentence chunk as it arrives
+            # Pass interruption context if Sara was cut off on the previous turn
+            interrupted_ctx = ""
+            if self.state.interrupted_spoken_text:
+                interrupted_ctx = (
+                    f" [INTERRUPTED CONTEXT: You were cut off mid-sentence after saying "
+                    f"'{self.state.interrupted_spoken_text}'. Acknowledge naturally and listen to what they just said.]"
+                )
+
+            # Stream LLM tokens → start barge-in grace timer only when audio actually plays
             chunks = self.brain.generate_response_streaming(
                 user_input=transcription,
                 emotional_state=emotional_state,
-                visual_context=visual_ctx_str,
+                visual_context=visual_ctx_str + interrupted_ctx,
                 emotion_profile=emotion_profile,
                 incongruence=emotion_result.incongruence,
             )
-            result = self.tts.speak_stream(chunks)
+
+            def _on_audio_start():
+                self.state.transition(ConversationState.SPEAKING)
+                self.duplex.transition(DuplexState.SARA_SOLO)
+                self.barge_in.on_tts_start()
+
+            self.state.cancel_event.clear()
+            result = self.tts.speak_stream(chunks, on_playback_start=_on_audio_start)
 
             self.barge_in.on_tts_stop()
+            # Clear VAD pre-roll ring buffer so speaker tail echo isn't prepended to next turn
+            self.stt.vad.ring_buffer.clear()
 
             # Collect full response text for RAG indexing
             full_response = result['full_text'] if not result['interrupted'] else result['spoken']
@@ -225,6 +250,8 @@ class SaraAI:
             self.state.transition(ConversationState.IDLE)
             self.duplex.transition(DuplexState.MUTUAL_SILENCE)
             self.state.touch()
+            if self._turn_lock.locked():
+                self._turn_lock.release()
 
     # ─── Barge-in handling ───────────────────────────────────────────
 
@@ -339,6 +366,7 @@ class SaraAI:
         # Flush RAG session — waits for async queue and creates session summary
         self.brain.rag.flush_session()
         self.brain.rag.shutdown()
+        self.stt.vad.ring_buffer.clear()
 
         print("\n💙 Sara: Until next time, Sir. Take care.")
         print("\n✓ Session saved to conversations/\n")

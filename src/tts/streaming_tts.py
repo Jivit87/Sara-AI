@@ -36,9 +36,9 @@ SENTENCE_ENDINGS = {".", "!", "?"}
 
 def iter_prosodic_clauses(
     token_stream: Iterator[str],
-    min_clause_words: int = 4,
+    min_clause_words: int = 6,
     min_sentence_words: int = 2,
-    soft_max_words: int = 16,
+    soft_max_words: int = 18,
 ) -> Generator[str, None, None]:
     """
     Buffer raw LLM tokens and yield natural prosodic clauses for streaming TTS.
@@ -87,6 +87,7 @@ class StreamingTTS:
         self.voice = voice
         self.aec_frontend = aec_frontend
         self.cancel_event: Optional[threading.Event] = None
+        self._play_lock = threading.Lock()
         self.temp_dir = tempfile.mkdtemp(prefix="sara_stts_")
 
         self.backend_name = "none"
@@ -167,11 +168,14 @@ class StreamingTTS:
         out_path = os.path.join(self.temp_dir, f"chunk_{threading.get_ident()}.mp3")
 
         async def _gen():
-            comm = edge_tts.Communicate(text, "en-US-AvaNeural", rate="-5%", pitch="-2Hz")
+            edge_voice = os.getenv("SARA_EDGE_VOICE", "en-US-AvaNeural")
+            comm = edge_tts.Communicate(text, edge_voice)
             await comm.save(out_path)
 
         asyncio.run(_gen())
         data, sr = sf.read(out_path, dtype="float32")
+        if data.ndim > 1:
+            data = data.mean(axis=1)
         try:
             os.remove(out_path)
         except OSError:
@@ -182,6 +186,7 @@ class StreamingTTS:
         self,
         chunks: Iterator[str],
         play_fn: Optional[Callable[[np.ndarray, int], None]] = None,
+        on_playback_start: Optional[Callable[[], None]] = None,
     ) -> dict:
         """
         Pipelined synthesis + playback over clause chunks.
@@ -190,6 +195,8 @@ class StreamingTTS:
         Returns dict compatible with `VoiceGenerator.speak_stream()`.
         """
         t_start = time.perf_counter()
+        if self.cancel_event is not None:
+            self.cancel_event.clear()
         audio_queue: "queue.Queue[Optional[Tuple[str, np.ndarray, int]]]" = queue.Queue(maxsize=4)
         remaining_parts = []
         spoken_parts = []
@@ -209,49 +216,100 @@ class StreamingTTS:
                                 remaining_parts.append(rest.strip())
                         break
                     samples, sr = self.synthesize_chunk(chunk)
-                    audio_queue.put((chunk, samples, sr))
+                    # Non-blocking put loop so cancel_event never deadlocks producer
+                    while True:
+                        if self.cancel_event and self.cancel_event.is_set():
+                            remaining_parts.append(chunk)
+                            break
+                        try:
+                            audio_queue.put((chunk, samples, sr), timeout=0.05)
+                            break
+                        except queue.Full:
+                            continue
             finally:
-                audio_queue.put(None)
+                try:
+                    audio_queue.put(None, timeout=0.2)
+                except queue.Full:
+                    pass
 
         prod = threading.Thread(target=_producer, daemon=True, name="sara-tts-synth")
         prod.start()
 
-        while True:
-            item = audio_queue.get()
-            if item is None:
-                break
+        out_stream = None
+        stream_sr = None
 
-            chunk_text, samples, sr = item
-            if self.cancel_event and self.cancel_event.is_set():
-                interrupted = True
-                remaining_parts.insert(0, chunk_text)
-                break
-
-            if first_audio_ms is None:
-                first_audio_ms = (time.perf_counter() - t_start) * 1000.0
-
-            # Feed far-end speaker signal to AEC before playback
-            if self.aec_frontend is not None:
-                self.aec_frontend.push_far_end_audio(samples, sample_rate=sr)
-
-            if play_fn is not None:
-                play_fn(samples, sr)
-                spoken_parts.append(chunk_text)
-            else:
-                import sounddevice as sd
-
-                sd.play(samples, sr)
-                while sd.get_stream().active:
-                    if self.cancel_event and self.cancel_event.is_set():
-                        sd.stop()
-                        interrupted = True
-                        break
-                    sd.sleep(25)
-                spoken_parts.append(chunk_text)
-                if interrupted:
+        try:
+            while True:
+                item = audio_queue.get()
+                if item is None:
                     break
 
-        prod.join(timeout=2.0)
+                chunk_text, samples, sr = item
+                if self.cancel_event and self.cancel_event.is_set():
+                    interrupted = True
+                    remaining_parts.insert(0, chunk_text)
+                    break
+
+                if first_audio_ms is None:
+                    first_audio_ms = (time.perf_counter() - t_start) * 1000.0
+                    if on_playback_start is not None:
+                        on_playback_start()
+
+                if play_fn is not None:
+                    if self.aec_frontend is not None:
+                        self.aec_frontend.push_far_end_audio(samples, sample_rate=sr)
+                    play_fn(samples, sr)
+                    spoken_parts.append(chunk_text)
+                else:
+                    import sounddevice as sd
+
+                    with self._play_lock:
+                        # Reuse a single continuous OutputStream across all clauses
+                        # to eliminate CoreAudio open/close clicks & stutters.
+                        if out_stream is None or stream_sr != sr:
+                            if out_stream is not None:
+                                out_stream.stop()
+                                out_stream.close()
+                            stream_sr = sr
+                            out_stream = sd.OutputStream(
+                                samplerate=sr,
+                                channels=1,
+                                dtype="float32",
+                                blocksize=1024,
+                            )
+                            out_stream.start()
+
+                        block = max(1, int(sr * 0.025))  # 25ms write blocks for instant cancel
+                        mono = np.asarray(samples, dtype=np.float32).reshape(-1, 1)
+                        for pos in range(0, len(mono), block):
+                            if self.cancel_event and self.cancel_event.is_set():
+                                out_stream.abort()
+                                interrupted = True
+                                break
+                            blk = mono[pos : pos + block]
+                            if self.aec_frontend is not None:
+                                self.aec_frontend.push_far_end_audio(blk[:, 0], sample_rate=sr)
+                            out_stream.write(blk)
+
+                    if self.aec_frontend is not None:
+                        # Allow smooth exponential decay rather than hard drop to 0.0
+                        # to protect against CoreAudio hardware buffer tail echo (~100-200ms)
+                        self.aec_frontend.current_speaker_rms *= 0.5
+                    spoken_parts.append(chunk_text)
+                    if interrupted:
+                        break
+        finally:
+            if out_stream is not None:
+                try:
+                    if interrupted:
+                        out_stream.abort()
+                    else:
+                        out_stream.stop()
+                    out_stream.close()
+                except Exception:
+                    pass
+
+        prod.join(timeout=0.5)
 
         spoken = " ".join(spoken_parts)
         remaining = " ".join(remaining_parts)
@@ -273,8 +331,9 @@ class StreamingTTS:
             samples, sr = self.synthesize_chunk(text.strip())
             if self.aec_frontend is not None:
                 self.aec_frontend.push_far_end_audio(samples, sample_rate=sr)
-            sd.play(samples, sr)
-            sd.wait()
+            with self._play_lock:
+                sd.play(samples, sr)
+                sd.wait()
         except Exception as e:
             print(f"❌ StreamingTTS speak error: {e}")
 

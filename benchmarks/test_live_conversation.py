@@ -154,6 +154,9 @@ def _install_local_stubs():
 
     if "sounddevice" not in sys.modules:
         sd = ModuleType("sounddevice")
+        sd.OutputStream = lambda *a, **kw: SimpleNamespace(
+            start=lambda: None, write=lambda x: None, stop=lambda: None, abort=lambda: None, close=lambda: None
+        )
         sd.play = lambda *a, **kw: None
         sd.wait = lambda *a, **kw: None
         sd.stop = lambda *a, **kw: None

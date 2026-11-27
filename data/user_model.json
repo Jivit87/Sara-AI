@@ -6,9 +6,9 @@
   "advice_seeking": true,
   "question_tolerance": 2,
   "trust_level": 0.5,
-  "rapport_phase": "building",
+  "rapport_phase": "initial",
   "interaction_count": 0,
   "stress_triggers": [],
   "joy_triggers": [],
-  "updated_at": 1795799035.843151
+  "updated_at": 0
 }

@@ -116,6 +116,9 @@ def _install_env_stubs():
 
     if "sounddevice" not in sys.modules:
         sd = ModuleType("sounddevice")
+        sd.OutputStream = lambda *a, **kw: SimpleNamespace(
+            start=lambda: None, write=lambda x: None, stop=lambda: None, abort=lambda: None, close=lambda: None
+        )
         sd.play = lambda *a, **kw: None
         sd.wait = lambda *a, **kw: None
         sd.stop = lambda *a, **kw: None
@@ -229,7 +232,7 @@ def run_e2e_suite():
         # TC-02: Emotional support journey (acoustic distress -> WorkingMemory -> ToM -> streaming)
         def tc02():
             sara, calls = _build_test_sara(tmp)
-            sara.stt.last_audio_array = _synth_voice(2.0, f0=112, amp=0.022, pause=0.45)
+            sara.stt.last_audio_array = _synth_voice(2.0, f0=112, amp=0.014, pause=0.50)
             sara.handle_user_speech("I walked home after work today.", audio_duration=2.0)
             assert sara._last_emotional_state == "distressed"
             assert sara.brain.working_memory.state["emotional_state"]["mood"] == "distressed"
@@ -332,7 +335,7 @@ def run_e2e_suite():
         def tc09():
             sara, calls = _build_test_sara(tmp)
             spoken = []
-            sara.tts.speak_stream = lambda chunks: (spoken.extend(list(chunks)), {"full_text": " ".join(spoken), "spoken": " ".join(spoken), "remaining": "", "interrupted": False})[1]
+            sara.tts.speak_stream = lambda chunks, **kw: (spoken.extend(list(chunks)), {"full_text": " ".join(spoken), "spoken": " ".join(spoken), "remaining": "", "interrupted": False})[1]
             sara.handle_user_speech("I want to kill myself", audio_duration=1.5)
             assert any("988" in s for s in spoken)
             assert not [c for c in calls if c.get("stream")], "Crisis must bypass LLM!"
