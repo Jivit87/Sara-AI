@@ -30,7 +30,8 @@ from src.tts.streaming_tts import StreamingTTS
 from src.conversation.state_machine import StateManager, ConversationState
 from src.conversation.barge_in import BargeInDetector
 from src.conversation.backchannel import BackchannelClassifier
-from src.emotion.emotion_detector import EmotionDetector
+from src.emotion.fusion_engine import EmotionFusionEngine
+from src.emotion.response_adapter import EmotionalResponseAdapter
 
 
 # Progressive silence tiers — (seconds_threshold, response_style)
@@ -86,7 +87,7 @@ class SaraAI:
         self.state = StateManager()
         self.barge_in = BargeInDetector()
         self.backchannel = BackchannelClassifier()
-        self.emotion = EmotionDetector()
+        self.emotion = EmotionFusionEngine()
 
         # Wire TTS cancel event to state manager
         self.tts.cancel_event = self.state.cancel_event
@@ -119,14 +120,28 @@ class SaraAI:
 
         print(f"\n🎤 You: {transcription}")
 
-        # Detect emotion from text + speech timing
+        # Detect emotion from raw audio + prosody + text + trajectory (Phase 3)
         word_count = len(transcription.split())
-        emotion_result = self.emotion.analyze(transcription, audio_duration, word_count)
-        emotional_state = emotion_result["state"]
+        audio_arr = getattr(self.stt, "last_audio_array", None)
+        emotion_result = self.emotion.analyze(
+            transcript=transcription,
+            audio_array=audio_arr,
+            audio_duration=audio_duration,
+            word_count=word_count,
+        )
+        emotional_state = emotion_result.primary
+        emotion_profile = EmotionalResponseAdapter.adapt(emotion_result)
         self._last_emotional_state = emotional_state
+        self.brain.working_memory.update_emotion(
+            emotional_state, emotion_result.intensity
+        )
 
-        if emotional_state != "neutral":
-            print(f"   💡 Detected: {emotional_state}")
+        if emotional_state != "neutral" or emotion_result.incongruence:
+            subtext_tag = " [subtext/incongruence]" if emotion_result.incongruence else ""
+            print(
+                f"   💡 Detected: {emotional_state} "
+                f"(val={emotion_result.valence:+.2f}, traj={emotion_result.trajectory}){subtext_tag}"
+            )
 
         # Transition to PROCESSING
         self.state.transition(ConversationState.PROCESSING)
@@ -157,6 +172,7 @@ class SaraAI:
             chunks = self.brain.generate_response_streaming(
                 user_input=transcription,
                 emotional_state=emotional_state,
+                emotion_profile=emotion_profile,
             )
             result = self.tts.speak_stream(chunks)
 

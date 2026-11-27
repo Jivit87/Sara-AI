@@ -63,6 +63,7 @@ class StreamingASR:
         self.silence_required = 12  # ~384ms (down from 480ms with partial lookahead)
         self._speech_chunk_count = 0
         self._speech_start_time: float = 0.0
+        self.last_audio_array: Optional[np.ndarray] = None
 
         # Callbacks
         self.on_partial_transcript: Optional[Callable[[TranscriptEvent], None]] = None
@@ -250,6 +251,7 @@ class StreamingASR:
         ):
             return
         if self.on_speech_detected:
+            self.last_audio_array = arr
             self.on_speech_detected(event.text, audio_duration)
 
     def start_listening(self):

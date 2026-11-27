@@ -369,6 +369,7 @@ Be real. Be present. Be human in the ways that matter. Care genuinely, respond n
         emotional_state: Optional[str] = "neutral",
         visual_context: Optional[str] = None,
         clause_streaming: bool = True,
+        emotion_profile: Optional[Dict] = None,
     ) -> Generator[str, None, None]:
         """
         Stream Sara's response as sentence-sized text chunks.
@@ -396,6 +397,13 @@ Be real. Be present. Be human in the ways that matter. Care genuinely, respond n
             max_tokens = 200
         else:
             max_tokens = 150
+
+        if emotion_profile:
+            temperature = float(emotion_profile.get("llm_temperature", temperature))
+            max_tokens = int(emotion_profile.get("max_tokens", max_tokens))
+            strategy = emotion_profile.get("response_strategy")
+            if strategy:
+                context_prompt += f" [Response strategy: {strategy}]"
 
         full_response_parts = []
 

@@ -13,7 +13,7 @@
 | **End-to-End Response Latency** | ~2000ms+ (serial, sentence-wait) | **Clause-stream + pipelined TTS** (`-64.8%` LLM→TTS first chunk) | **-64.8% first-chunk, -22.1% multi-clause** | Phase 1 |
 | **Time-to-First-Audio (TTFA)** | ~1500ms (sentence-wait) | **122.68ms** (pipelined clause synth, sim 120ms synth) | **~12× lower TTFA** | Phase 1 |
 | **ASR Latency per Utterance** | ~400ms (batch, 480ms silence) | **StreamingASR** (Moonshine/MLX/FW + 384ms EOU + 256ms partials) | **-20% silence timer + incremental partials** | Phase 1 |
-| **Emotion Detection Accuracy** | ~30% (keyword only) | — | — | Phase 3 |
+| **Emotion Detection Accuracy** | ~30% (keyword only: `3/10` on suite) | **90.0% (`9/10`) + `3/3` subtext** (`5.19ms`/utterance) | **+60.0 pp (3× accuracy)** | Phase 3 |
 | **Memory Recall (LoCoMo-style)** | 0% (no cross-session / no KG) | **100% multi-hop KG hit (`0.503ms` PPR) + 3-tier memory** | **Multi-hop + bi-temporal** | Phase 2 |
 | **Turn Detection False Positive** | ~15–20% (fixed timer) | — | — | Phase 4 |
 | **BM25 Rebuild Time per add** | O(n) full retokenize | **Deferred (lazy dirty-flag + RLock)** | **Amortized to query time** | Phase 0 |
@@ -126,8 +126,15 @@ User finishes speaking
 
 > **Benchmark Scope & Note**: Measured via `benchmarks/test_phase2_memory.py` on `/opt/homebrew/bin/python3.12` using heuristic offline consolidation (`groq_client=None`) and in-memory ChromaDB/BM25 stubs. Real `WorkingMemory`, `TemporalKnowledgeGraph`, `MemoryConsolidator`, and `SaraRAG` were executed.
 
-### Phase 3: Deep Emotion Intelligence
-*(Pending)*
+### Phase 3: Deep Emotion Intelligence (✅ Completed)
+| Metric | Before (v1.0) | After (Phase 3) | Improvement | Technique |
+|--------|---------------|-----------------|-------------|-----------|
+| Emotion Classification Accuracy (10-case suite) | `30.0%` (`3/10`, keyword + WPS) | **`90.0%` (`9/10`)** | **+60.0 pp (3× accuracy)** | `EmotionFusionEngine` (Audio SER + Prosody + Text + Trajectory) |
+| Subtext / Defensive Masking Detection ("I'm fine") | `0/3` (classified as `neutral`) | **`3/3` (100%)** | **Audio-text incongruence** | F0/jitter/pause vs text valence mismatch |
+| Acoustic Prosody + SER + Fusion Latency | N/A (text-only) | **`5.19ms ± 1.43ms`** / utterance | **Real-time (<6ms)** | Pure-NumPy autocorrelation F0 + `NeuralSER` (`emotion2vec` / prosodic) |
+| Adaptive Response Control | Static `max_tokens` + temp | **6 emotion profiles** (`tts_speed`, `pitch`, `strategy`, `temp`) | **Full LLM+TTS adaptation** | `EmotionalResponseAdapter` + `WorkingMemory` sync |
+
+> **Benchmark Scope & Note**: Measured via `benchmarks/test_phase3_emotion.py` on `/opt/homebrew/bin/python3.12` using controlled 16 kHz harmonic waveforms (varying F0, jitter, RMS, pause ratio) with the prosodic SER fallback (`funasr` not installed locally). Real `ProsodyAnalyzer`, `NeuralSER`, `EmotionFusionEngine`, and `EmotionalResponseAdapter` were executed.
 
 ### Phase 4: Full-Duplex Conversation
 *(Pending)*
