@@ -155,6 +155,15 @@ User finishes speaking
 
 > **Benchmark Scope & Note**: Measured via `benchmarks/test_phase5_agentic.py` on `/opt/homebrew/bin/python3.12` using local JSON persistence in temp dir and 300ms simulated `get_weather`/`web_search` handlers. Real `ToolRegistry`, `register_builtin_tools`, and `AgenticPlanner` were executed.
 
+### Phase 6: Multimodal Perception (✅ Completed)
+| Metric | Before (v1.0) | After (Phase 6) | Improvement | Technique |
+|--------|---------------|-----------------|-------------|-----------|
+| Ambient Context Overhead (per turn) | None | **`0.007ms`** (time/session/break); **`23.81ms`** (+ `pmset` battery) | **Zero-latency awareness** | `AmbientContext` in `src/vision/ambient.py` |
+| On-Demand Screen Trigger Gating | None (`visual_context=None`) | **`8/8` (`100.0%`)** | **Zero idle vision cost** | `SaraVision.needs_visual_context()` |
+| Screen + Active App Perception | None | **macOS `screencapture` + `osascript` + Vision LLM** | **Full screen awareness** | `SaraVision.capture_context()` wired in `SaraAI` |
+
+> **Benchmark Scope & Note**: Measured via `benchmarks/test_phase6_multimodal.py` on `/opt/homebrew/bin/python3.12` on macOS (`battery=41%`), using a temp PNG and mocked Groq Vision response for `describe_image()`.
+
 ---
 
 ## Methodology

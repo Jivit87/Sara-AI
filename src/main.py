@@ -34,6 +34,7 @@ from src.conversation.duplex_engine import FullDuplexEngine, DuplexState
 from src.conversation.turn_predictor import TurnTakingPredictor
 from src.emotion.fusion_engine import EmotionFusionEngine
 from src.emotion.response_adapter import EmotionalResponseAdapter
+from src.vision import AmbientContext, SaraVision
 
 
 # Progressive silence tiers — (seconds_threshold, response_style)
@@ -92,6 +93,8 @@ class SaraAI:
         self.barge_in = BargeInDetector()
         self.backchannel = BackchannelClassifier()
         self.emotion = EmotionFusionEngine()
+        self.ambient = AmbientContext()
+        self.vision = SaraVision(groq_client=self.brain.client)
 
         # Wire TTS cancel event to state manager
         self.tts.cancel_event = self.state.cancel_event
@@ -173,10 +176,17 @@ class SaraAI:
             pre_llm_ms = (t_llm_start - t_start) * 1000
             print(f"   ⏱️ Pre-LLM overhead: {pre_llm_ms:.1f}ms")
 
+            # Phase 6: Ambient + on-demand screen context
+            visual_ctx_str = self.ambient.render_context_summary(include_battery=False)
+            if self.vision.needs_visual_context(transcription):
+                vctx = self.vision.capture_context(source="screen")
+                visual_ctx_str = f"{visual_ctx_str} | Screen ({vctx.active_app}): {vctx.description}"
+
             # Stream LLM tokens → speak each sentence chunk as it arrives
             chunks = self.brain.generate_response_streaming(
                 user_input=transcription,
                 emotional_state=emotional_state,
+                visual_context=visual_ctx_str,
                 emotion_profile=emotion_profile,
             )
             result = self.tts.speak_stream(chunks)
